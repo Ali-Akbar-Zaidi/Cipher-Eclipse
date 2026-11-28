@@ -12,7 +12,8 @@ root [README](../README.md); ingestion, the vulnerability cache and Docker are i
 backend/
   app/main.py            FastAPI app: routes, CORS, error mapping, scan concurrency + timeout
   app/scan.py            orchestrator: ingestion -> CDN filter -> InternetDB -> VulnDB -> risk -> summary
-  app/integrations.py    adapters for Azaan's modules (built-in fallbacks until they land)
+  app/integrations.py    async layer over pipeline/ (thread offload, lookup warnings)
+  pipeline/              CDN filter, Shodan InternetDB client, risk scoring (Azaan)
   app/config.py          settings from environment variables
   app/llm/summary.py     prompt, JSON schema, Claude call, deterministic template fallback
   app/llm/validator.py   hallucination check: every CVE / IP / hostname vs the scan data
@@ -85,7 +86,7 @@ InternetDB limits.
                "executive_summary": "...", "key_findings": [...], "recommendations": [...],
                "limitations": [...], "validation": { "status": "accepted" | "sanitized",
                "entities_checked": 45, "unknown_entities": [], "hallucination_rate": 0.0 } },
-  "pipeline": { "cdn_filter": "builtin", "internetdb": "builtin", "risk_scoring": "builtin" },
+  "pipeline": { "cdn_filter": "pipeline.cdn_filter", "internetdb": "pipeline.shodan_internetdb", ... },
   "timings": { "ingestion": 29.6, "internetdb": 0.19, "risk_scoring": 1.2, "total": 31.0 },
   "warnings": []
 }
@@ -96,22 +97,50 @@ and `backport_suspect` reuses `eval.cve_precision.distro_hint`, so the dashboard
 precision evaluation flag the same rows. The payload is also a valid input for
 `python -m eval.cve_precision template --scan scan.json` (it has a `hosts` list).
 
-## Hand-off to Azaan: integration points
+## Data-processing stage (`backend/pipeline/`, Azaan's part)
 
-`app/integrations.py` imports Azaan's modules if they exist and otherwise uses small
-built-in versions, so the API works today and switches over automatically. `/health`
-and the `pipeline` field in every scan show which one ran. Expected modules
-(package `backend/pipeline/`, with an `__init__.py`):
+`app/integrations.py` calls these three modules and keeps the event loop free
+(model inference runs in a worker thread). `/health` and the `pipeline` field of every
+scan name the modules that ran.
 
-| Module | Function | Contract |
-|---|---|---|
-| `pipeline/cdn_filter.py` | `filter_cdn_ips(ips)` (sync or async) | returns `(scannable_ips, {hidden_ip: provider})` |
-| `pipeline/shodan_internetdb.py` | `async lookup_ips(ips, session=...)` | returns `{ip: {"ports", "hostnames", "cpes", "vulns", "tags"}}`; IPs with a 404 are left out |
-| `pipeline/risk_scoring.py` | `score_vulnerabilities(vulns, hosts)` (sync or async) | adds `kev_probability` (0-1) and `risk_score` (0-100) to each vuln dict and returns the list |
+### CDN filter: `pipeline/cdn_filter.py`
 
-`vulns` are the dicts shown above (CVSS/EPSS already filled from the SQLite cache,
-`hosts` = list of IPs); `hosts` is `{ip: host_dict}` so exposure (open ports) can be
-weighted in. Loading the model:
+`filter_cdn_ips(ips) -> (scannable_ips, {hidden_ip: provider})`. IPs inside a CDN edge
+range are taken out of the InternetDB queue and shown as "Origin hidden", because Shodan's
+data for them describes the CDN, not the target. Ranges come from the providers' own lists
+(Cloudflare `ips-v4`, Fastly `public-ip-list`, AWS `ip-ranges.json` entries with service
+`CLOUDFRONT`) and are bundled in `pipeline/data/cdn_ranges.json`, so scans never depend on
+those endpoints. Lookup is a binary search over merged integer ranges. Refresh the snapshot
+before the final evaluation:
+
+```bash
+python -m pipeline.cdn_filter --refresh            # also: python -m pipeline.cdn_filter 104.16.1.1 8.8.8.8
+```
+
+### Shodan InternetDB: `pipeline/shodan_internetdb.py`
+
+`async lookup_ips(ips, session=None, stats=None) -> {ip: {"ports", "hostnames", "cpes", "vulns", "tags"}}`.
+At most 8 requests in flight. A 404 means Shodan has no data (the IP is left out, not an
+error). A 429 pauses every worker until `Retry-After`. 5xx, timeouts and non-JSON bodies are
+retried with exponential backoff, up to 4 attempts. IPs that still fail are counted in
+`LookupStats` and reported in the scan's `warnings`, so a partial result is never shown as
+"no CVEs".
+
+### Risk scoring: `pipeline/risk_scoring.py`
+
+`score_vulnerabilities(vulns, hosts)` loads `ml/artifacts/kev_classifier.pkl` once and adds
+to every CVE: `kev_probability`, `weighted_score`, `risk_score` (the 0-100 Risk Priority
+Score used for ranking) and `risk_factors` (the parts that add up to it, shown in the
+dashboard).
+
+| Term | Definition |
+|---|---|
+| exposure | 1.0 if the host exposes remote-admin, database, file-sharing or cleartext ports (SSH, RDP, SMB, MySQL, Redis, ...); 0.7 web ports only; 0.5 otherwise; +0.1 (max 1.0) if InternetDB tags the product end-of-life |
+| weighted_score | 100 × (0.32 × CVSS/10 + 0.48 × EPSS + 0.20 × exposure), the proposal's transparent score |
+| model_score | 100 × min(1, p_KEV / 0.5) |
+| risk_score | 0.5 × weighted_score + 0.5 × model_score (= weighted_score if the model file is missing) |
+
+KEV membership is never an input. Using the model directly:
 
 ```python
 import joblib
@@ -119,9 +148,6 @@ from ml.features import MODEL_PATH, to_matrix
 model = joblib.load(MODEL_PATH)                       # load once, reuse
 p_kev = model.predict_proba(to_matrix(vulns))[:, 1]   # NaN CVSS/EPSS are imputed inside the pipeline
 ```
-
-The built-in risk score (replace freely): `100 × exposure × (0.5 × (0.4·CVSS/10 + 0.6·EPSS) + 0.5 × min(1, p_kev / 0.5))`,
-with `exposure = 1.0` if the host exposes an admin/database/file-sharing port, else `0.85`.
 
 ## KEV classifier
 
@@ -198,8 +224,12 @@ Retrain after rebuilding the database to pick up new KEV entries.
 ## Tests
 
 ```bash
-cd backend && pytest        # 79 tests, all offline
+cd backend && pytest        # 101 tests, all offline
 ```
+
+`test_pipeline.py` covers the CDN range index (boundaries, merging, junk input), the
+InternetDB client against a fake server (404, 429, 5xx, bad JSON, de-duplication) and the
+risk scoring maths.
 
 `test_scan_api.py` runs `POST /api/scan` with every network stage faked (CDN tagging,
 InternetDB hand-off, scoring, caching, 422/502/504 mapping, CORS, LLM sanitising and
