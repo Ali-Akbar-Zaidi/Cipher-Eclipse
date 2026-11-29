@@ -15,6 +15,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import re
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -22,8 +26,48 @@ from typing import Any, Iterable, Sequence
 import numpy as np
 
 EVAL_DIR = Path(__file__).resolve().parent
+REPO_ROOT = EVAL_DIR.parents[1]
 DEFAULT_RESULTS = EVAL_DIR / "results"
 DEFAULT_SCANS = EVAL_DIR / "scans"
+
+
+# --------------------------------------------------------------------------- safety
+def _allowed_roots() -> tuple[Path, ...]:
+    roots = [REPO_ROOT, Path(tempfile.gettempdir()).resolve()]
+    roots += [Path(r).resolve() for r in os.environ.get("EVAL_ALLOWED_ROOTS", "").split(os.pathsep) if r.strip()]
+    return tuple(roots)
+
+
+def safe_path(p: str | Path) -> Path:
+    """
+    Resolve a path given on the command line and refuse anything outside the
+    project folder or the system temp folder (tests). The scripts read scans and
+    write reports; they never need to touch the rest of the file system.
+    Extra roots can be allowed with EVAL_ALLOWED_ROOTS (os.pathsep-separated).
+    """
+    resolved = Path(p).expanduser().resolve()
+    for root in _allowed_roots():
+        if resolved == root or resolved.is_relative_to(root):
+            return resolved
+    raise ValueError(f"{p} is outside the project and temp folders; refusing to use it "
+                     "(set EVAL_ALLOWED_ROOTS to allow another folder)")
+
+
+def utf8_stdout() -> None:
+    """Print reports as UTF-8 even on a Windows console (cp1252 cannot show e.g. the delta sign)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def log_safe(value: Any, limit: int = 200) -> str:
+    """Text from scan files, safe to put in a log line (no newlines or control characters)."""
+    return _CONTROL.sub("?", str(value))[:limit]
 
 # Public hosts provided for testing security tools (proposal, section 3).
 PUBLIC_TEST_DOMAINS = frozenset({
@@ -41,7 +85,7 @@ def load_scans(paths: Iterable[Path]) -> list[dict[str, Any]]:
     """
     files: list[Path] = []
     for p in paths:
-        p = Path(p)
+        p = safe_path(p)
         if p.is_dir():
             files.extend(sorted(p.glob("*.json")))
         elif p.exists():

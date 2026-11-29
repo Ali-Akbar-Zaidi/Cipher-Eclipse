@@ -6,6 +6,20 @@ Cipher Eclipse is a defensive Open Source Intelligence (OSINT) tool designed to 
 
 ---
 
+## 📚 Documentation (final deliverables)
+
+| Deliverable | Where |
+|---|---|
+| 1. Source code | this repository (`backend/`, `frontend/`) |
+| 2. How to run it | [docs/running.md](docs/running.md) |
+| 3. Architecture | [docs/architecture.md](docs/architecture.md) |
+| 4. Security analysis: findings, results, performance, lessons | [docs/security-analysis.md](docs/security-analysis.md) |
+
+Component-level detail: [docs/ingestion-and-infra.md](docs/ingestion-and-infra.md),
+[docs/api-and-frontend.md](docs/api-and-frontend.md), [backend/eval/README.md](backend/eval/README.md).
+
+---
+
 ## 🚀 Features
 
 - **Passive Subdomain Discovery:** Aggregates subdomains from public Certificate Transparency logs via `crt.sh`.
@@ -22,12 +36,12 @@ Cipher Eclipse is a defensive Open Source Intelligence (OSINT) tool designed to 
 **Frontend**
 - **Framework:** Next.js (App Router)
 - **Styling:** Tailwind CSS
-- **Visualization:** React Flow / Cytoscape.js (Attack Graph rendering)
+- **Visualization:** React Flow with a dagre layout (attack graph rendering)
 
 **Backend & ML**
 - **Framework:** Python (FastAPI)
 - **Data Sources:** `crt.sh` API, Shodan InternetDB API
-- **AI/LLM:** Pro LLM API (prompted for strict JSON output and hallucination validation)
+- **AI/LLM:** Claude via the Anthropic Messages API (strict JSON output, entity-level hallucination validation)
 - **Machine Learning:** Scikit-learn (Logistic Regression / Gradient Boosting for risk classification)
 
 **Data Ingestion & Ops**

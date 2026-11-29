@@ -37,6 +37,7 @@ import logging
 import os
 import sqlite3
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -63,12 +64,31 @@ W_CVSS = 0.4
 W_EPSS = 0.6
 
 
+# --------------------------------------------------------------------------- paths
+_BACKEND = Path(__file__).resolve().parents[1]
+
+
+def _confined(path: Path) -> Path:
+    """Resolve a CLI path; only the project folder and the temp folder are allowed."""
+    resolved = Path(path).expanduser().resolve()
+    for root in (_BACKEND.parent, Path(tempfile.gettempdir()).resolve()):
+        if resolved == root or resolved.is_relative_to(root):
+            return resolved
+    raise SystemExit(f"{path} is outside the project and temp folders; refusing to use it")
+
+
+def _readonly_uri(db_path: Path) -> str:
+    """SQLite URI for read-only access. as_uri() percent-encodes '?' and '#', so a
+    file name can never add or change connection options."""
+    return _confined(db_path).as_uri() + "?mode=ro"
+
+
 # --------------------------------------------------------------------------- data
 def load_dataset(db_path: Path) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Return X (n, 2) [cvss, epss] with NaN for missing, y (n,) KEV labels, CVE IDs."""
     if not db_path.exists():
         raise SystemExit(f"{db_path} not found. Build it first: python -m vulndb.build_db")
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(_readonly_uri(db_path), uri=True)
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "kev" not in tables:
@@ -236,7 +256,7 @@ def _display_path(path: Path) -> str:
 
 def _db_metadata(db_path: Path) -> dict[str, str]:
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(_readonly_uri(db_path), uri=True)
         try:
             return {k: v for k, v in conn.execute("SELECT key, value FROM metadata")}
         finally:
@@ -281,6 +301,7 @@ def train(db_path: Path, *, test_size: float, seed: int, out_dir: Path, folds: i
     # shipped model sees every KEV example; reported metrics stay the held-out ones.
     final = clone(models[best_name]).fit(X, y)
 
+    out_dir = _confined(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     model_path = out_dir / MODEL_PATH.name
     joblib.dump(final, model_path, compress=3)

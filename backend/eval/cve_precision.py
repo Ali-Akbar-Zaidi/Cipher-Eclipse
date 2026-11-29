@@ -54,6 +54,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from .common import safe_path
+
 DEFAULT_OUT = Path(__file__).resolve().parent / "results"
 
 _CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.I)
@@ -123,10 +125,12 @@ def load_findings(scan: Any) -> list[Finding]:
         if not isinstance(item, dict):
             continue
         ip = str(item.get("ip") or item.get("host") or "").strip()
-        if "vulns" in item:  # InternetDB host record
+        if "vulns" in item or "cves" in item:  # InternetDB record, or a host from POST /api/scan
+            if item.get("origin_hidden"):
+                continue  # CDN edge: never looked up, nothing to label
             evidence = [str(c) for c in item.get("cpes") or []]
             evidence += [str(b) for b in item.get("banners") or []]
-            cves = item.get("vulns") or []
+            cves = item.get("vulns") or item.get("cves") or []
         else:  # flat finding
             evidence = [str(item[k]) for k in ("cpe", "banner", "product", "version") if item.get(k)]
             evidence += [str(c) for c in item.get("cpes") or []]
@@ -143,6 +147,7 @@ def load_findings(scan: Any) -> list[Finding]:
 
 
 def write_template(findings: list[Finding], out: Path) -> int:
+    out = safe_path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=TEMPLATE_COLUMNS)
@@ -176,7 +181,7 @@ class LabelledRow:
 
 def read_labels(path: Path) -> list[LabelledRow]:
     rows = []
-    with path.open(newline="", encoding="utf-8") as fh:
+    with safe_path(path).open(newline="", encoding="utf-8") as fh:
         for i, r in enumerate(csv.DictReader(fh), start=2):
             label = (r.get("label") or "").strip().upper()
             reason = (r.get("fp_reason") or "").strip().lower()
@@ -245,6 +250,7 @@ def _pct(v: float | None) -> str:
 
 
 def write_score_reports(summary: dict[str, Any], out_dir: Path) -> None:
+    out_dir = safe_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     (out_dir / "cve_precision.json").write_text(
@@ -280,6 +286,8 @@ def write_score_reports(summary: dict[str, Any], out_dir: Path) -> None:
 # CLI
 # --------------------------------------------------------------------------- #
 def main(argv: list[str] | None = None) -> int:
+    from .common import utf8_stdout
+    utf8_stdout()
     p = argparse.ArgumentParser(description="CVE mapping precision with backport FP tracking.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -299,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
             # Never clobber hours of manual labelling by accident.
             print(f"error: {args.out} exists; pass --force to overwrite", file=sys.stderr)
             return 1
-        findings = load_findings(json.loads(args.scan.read_text()))
+        findings = load_findings(json.loads(safe_path(args.scan).read_text(encoding="utf-8")))
         n = write_template(findings, args.out)
         flagged = sum(1 for f in findings if distro_hint(f.evidence))
         print(f"wrote {n} findings to {args.out} ({flagged} flagged as backport suspects)")

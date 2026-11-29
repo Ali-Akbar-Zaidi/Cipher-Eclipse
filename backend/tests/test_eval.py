@@ -102,6 +102,17 @@ def test_load_findings_internetdb_and_flat():
     assert len(b) == 1 and len(b[0].evidence) == 2  # duplicates merged, evidence kept
 
 
+def test_load_findings_accepts_api_scan_payload():
+    scan = {"domain": "nmap.org", "vulnerabilities": [], "hosts": [
+        {"ip": "50.116.1.184", "cpes": ["cpe:/o:centos:centos", "cpe:/a:apache:http_server:2.4.6"],
+         "cves": ["CVE-2021-44790", "CVE-2017-9798"], "origin_hidden": False},
+        {"ip": "104.16.1.1", "cpes": [], "cves": [], "origin_hidden": True, "cdn": "cloudflare"},
+    ]}
+    found = cp.load_findings(scan)
+    assert [(f.ip, f.cve_id) for f in found] == [("50.116.1.184", "CVE-2017-9798"), ("50.116.1.184", "CVE-2021-44790")]
+    assert cp.distro_hint(found[0].evidence) == "centos"
+
+
 def _labelled(rows):
     return [cp.LabelledRow(ip, cve, suspect, label, reason) for ip, cve, suspect, label, reason in rows]
 

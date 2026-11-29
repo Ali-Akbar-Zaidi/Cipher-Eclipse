@@ -357,6 +357,8 @@ def build_report(results_dir: Path, scans_dir: Path, *, anonymise: bool = True,
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .common import utf8_stdout
+    utf8_stdout()
     p = argparse.ArgumentParser(description="Combine all evaluation results into one report.")
     p.add_argument("--results-dir", type=Path, default=DEFAULT_RESULTS)
     p.add_argument("--scans-dir", type=Path, default=DEFAULT_SCANS)
