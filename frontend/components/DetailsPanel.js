@@ -53,6 +53,9 @@ export default function DetailsPanel({ scan, selectedId, onSelect }) {
         <Row label="EPSS">{fmtPct(v.epss_score, 2)} {v.epss_percentile != null ? <span className="text-zinc-500">(p{Math.round(v.epss_percentile * 100)})</span> : null}</Row>
         <Row label="KEV probability">{fmtPct(v.kev_probability, 1)}</Row>
         <Row label="Weighted score">{fmtNum(v.weighted_score)} <span className="text-zinc-500">(CVSS · EPSS · exposure)</span></Row>
+        {v.combined_score != null && v.risk_mode !== "combined" ? (
+          <Row label="With KEV model">{fmtNum(v.combined_score)} <span className="text-zinc-500">(experimental, not used for ranking)</span></Row>
+        ) : null}
         {v.risk_factors ? (
           <Row label="Risk made of">
             <span className="font-mono text-[11px] text-zinc-400">
@@ -79,7 +82,13 @@ export default function DetailsPanel({ scan, selectedId, onSelect }) {
     return (
       <div className="p-5">
         <h3 className="font-mono text-base font-semibold text-zinc-100">{h.ip}</h3>
-        <p className="mt-0.5 text-xs text-zinc-500">{h.origin_hidden ? `Behind ${h.cdn}: origin hidden, not assessed` : h.internetdb ? "Shodan InternetDB record" : "Shodan has no data for this IP"}</p>
+        <p className="mt-0.5 text-xs text-zinc-500">
+          {h.origin_hidden
+            ? h.cdn_detection === "internetdb"
+              ? `CDN edge (${h.cdn}) recognised from Shodan data: its services belong to the CDN, so they are not shown`
+              : `Behind ${h.cdn}: origin hidden, not assessed`
+            : h.internetdb ? "Shodan InternetDB record" : "Shodan has no data for this IP"}
+        </p>
         <div className="mt-3">
           <Row label="Subdomains"><List items={h.subdomains.map((s) => [s === scan.domain ? `d:${s}` : `s:${s}`, s])} onPick={onSelect} /></Row>
           <Row label="Open ports"><List items={h.ports.map((p) => [null, `${p}${PORT_NAMES[p] ? "/" + PORT_NAMES[p] : ""}`])} /></Row>

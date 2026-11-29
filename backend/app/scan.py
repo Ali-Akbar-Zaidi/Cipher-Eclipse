@@ -26,8 +26,11 @@ from typing import Any
 import aiohttp
 
 from ingestion import run_ingestion
+from pipeline.cdn_filter import cdn_from_internetdb
+from pipeline.risk_scoring import risk_mode
 from vulndb import VulnDB, VulnDBNotReady
 
+from .config import settings
 from .integrations import PIPELINE_SOURCES, filter_cdn, lookup_internetdb, score_vulnerabilities
 from .llm.summary import generate_summary
 
@@ -40,6 +43,13 @@ except ImportError:  # pragma: no cover
 logger = logging.getLogger("cipher.scan")
 
 KEV_LIKELY_THRESHOLD = 0.10
+
+RANKING_DESCRIPTION = {
+    "weighted": "risk_score = weighted score: 100 x (0.32 CVSS/10 + 0.48 EPSS + 0.20 exposure). "
+                "The KEV classifier is reported alongside (kev_probability, combined_score) but does not "
+                "change the order.",
+    "combined": "risk_score = 0.5 x weighted score + 0.5 x 100 x min(1, p_KEV / 0.5).",
+}
 
 
 def _severity_from_cvss(score: float | None) -> str | None:
@@ -67,7 +77,7 @@ async def run_scan(
         return now
 
     # 1. Passive discovery -------------------------------------------------
-    ingest = await run_ingestion(domain, session=session)
+    ingest = await run_ingestion(domain, session=session, max_resolved=settings.max_subdomains)
     t = lap("ingestion", t0)
     domain = ingest["domain"]
     subdomains: dict[str, list[str]] = ingest["subdomains"]
@@ -80,6 +90,24 @@ async def run_scan(
     # 3. Shodan InternetDB ---------------------------------------------------
     idb = await lookup_internetdb(scannable, session, warnings)
     t = lap("internetdb", t)
+
+    # 3b. Second CDN pass: edges of CDNs with no published IP list (Akamai, Azure,
+    # Imperva, ...) are recognised from Shodan's own tags / reverse-DNS names. Their
+    # ports and CVEs belong to the CDN, so they are dropped, not blamed on the target.
+    late_cdn = {ip: provider for ip, rec in idb.items() if (provider := cdn_from_internetdb(rec))}
+    if late_cdn:
+        for ip, provider in late_cdn.items():
+            idb.pop(ip)
+            hidden[ip] = provider
+        scannable = [ip for ip in scannable if ip not in late_cdn]
+        warnings.append(
+            f"{len(late_cdn)} IP(s) were identified as CDN edges from Shodan data "
+            f"({', '.join(sorted(set(late_cdn.values())))}) and treated as origin hidden; "
+            "their services and CVEs belong to the CDN, not to this organisation.")
+    honeypots = sorted(ip for ip, rec in idb.items() if "honeypot" in (rec.get("tags") or []))
+    if honeypots:
+        warnings.append(f"Shodan tags {', '.join(honeypots)} as a honeypot; its services and CVEs are "
+                        "probably decoys.")
 
     ip_subs: dict[str, set[str]] = {}
     for name, ips in subdomains.items():
@@ -94,6 +122,7 @@ async def run_scan(
             "subdomains": sorted(ip_subs.get(ip, ())),
             "origin_hidden": ip in hidden,
             "cdn": hidden.get(ip),
+            "cdn_detection": ("internetdb" if ip in late_cdn else "ip-range") if ip in hidden else None,
             "internetdb": rec is not None,
             "ports": sorted({int(p) for p in (rec or {}).get("ports") or []}),
             "hostnames": sorted({h.lower() for h in (rec or {}).get("hostnames") or []}),
@@ -137,7 +166,8 @@ async def run_scan(
         })
 
     # 5. Risk scoring with the KEV model --------------------------------------
-    vulns = await score_vulnerabilities(vulns, host_map)
+    mode = risk_mode(settings.risk_mode)
+    vulns = await score_vulnerabilities(vulns, host_map, mode)
     t = lap("risk_scoring", t)
     vulns.sort(key=lambda v: (v.get("risk_score") or 0, v.get("epss_score") or 0), reverse=True)
     risk_by_cve = {v["cve_id"]: v.get("risk_score") or 0 for v in vulns}
@@ -156,6 +186,7 @@ async def run_scan(
             "unresolved": len(ingest.get("unresolved") or {}),
             "unique_ips": len(unique_ips),
             "origin_hidden": len(hidden),
+            "cdn_detected_from_internetdb": len(late_cdn),
             "scanned_ips": len(scannable),
             "hosts_with_data": len(idb),
             "open_ports": sum(len(h["ports"]) for h in hosts),
@@ -168,7 +199,9 @@ async def run_scan(
             "certificates_seen": istats.get("certificates_seen"),
             "wildcard_zones": istats.get("wildcard_zones"),
             "cap_reached": istats.get("cap_reached"),
+            "subdomain_cap": istats.get("cap", settings.max_subdomains),
         },
+        "ranking": {"mode": mode, "description": RANKING_DESCRIPTION[mode]},
         "subdomains": [{"name": n, "ips": ips} for n, ips in sorted(subdomains.items())],
         "unresolved": ingest.get("unresolved") or {},
         "hosts": hosts,

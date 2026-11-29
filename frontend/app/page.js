@@ -175,7 +175,7 @@ export default function Home() {
         <div className="ce-panel mt-6 px-6 py-14 text-center">
           <p className="text-base text-zinc-200">Map what an organisation exposes to the internet, then see what to fix first.</p>
           <p className="mx-auto mt-2 max-w-xl text-sm text-zinc-500">
-            Root domain → subdomains → IPs → services → CVEs, ranked by a model trained to predict which CVEs end up in CISA&apos;s Known Exploited Vulnerabilities catalogue.
+            Root domain → subdomains → IPs → services → CVEs, ranked by a transparent score of CVSS severity, EPSS exploit likelihood and service exposure, with a model&apos;s estimate of which CVEs end up in CISA&apos;s Known Exploited Vulnerabilities catalogue shown alongside.
           </p>
           <div className="mt-5 flex justify-center gap-2">
             {SAMPLE_TARGETS.map((t) => (
@@ -193,7 +193,7 @@ export default function Home() {
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             <Stat label="Subdomains" value={st.subdomains} />
             <Stat label="IP addresses" value={st.unique_ips} />
-            <Stat label="Origin hidden" value={st.origin_hidden} tone="text-zinc-400" hint="Behind a CDN: not looked up" />
+            <Stat label="Origin hidden" value={st.origin_hidden} tone="text-zinc-400" hint="Behind a CDN: the CDN's services are not the organisation's, so they are not assessed" />
             <Stat label="Potential CVEs" value={st.vulnerabilities} />
             <Stat label="Critical / High" value={`${st.critical} / ${st.high}`} tone="text-red-400" />
             <Stat label="KEV-likely" value={st.kev_likely} tone="text-amber-300" hint="CVEs the model gives a ≥10% chance of being in CISA KEV" />
@@ -211,11 +211,12 @@ export default function Home() {
             </aside>
           </div>
 
-          <SummaryPanel summary={scan.summary} onSelect={setSelectedId} />
+          <SummaryPanel summary={scan.summary} domain={scan.domain} onSelect={setSelectedId} />
           <DataTables scan={scan} onSelect={setSelectedId} selectedId={selectedId} />
 
           <p className="text-[11px] text-zinc-600">
             Scan {scan.scan_id} · {scan.started_at} · {scan.timings?.total}s total
+            {scan.ranking ? ` · ranking: ${scan.ranking.mode === "combined" ? "weighted score + KEV model" : "weighted score (CVSS, EPSS, exposure)"}` : ""}
             {scan.pipeline ? ` · pipeline: ${Object.entries(scan.pipeline).map(([k, v]) => `${k}=${v}`).join(", ")}` : ""}
           </p>
         </main>

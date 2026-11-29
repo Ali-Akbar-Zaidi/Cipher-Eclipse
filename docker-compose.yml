@@ -34,6 +34,10 @@ services:
       CORS_ORIGINS: http://localhost:3000
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+      # Authorised targets (proposal, section 3): only domains listed in
+      # backend/eval/targets.txt, and their subdomains, can be scanned (others get 403).
+      # Set SCAN_ALLOWLIST_FILE= (empty) in the root .env to switch the check off.
+      SCAN_ALLOWLIST_FILE: ${SCAN_ALLOWLIST_FILE-/app/eval/targets.txt}
     # Backend secrets (LLM API key, etc.) live in backend/.env (git-ignored).
     # Copy backend/.env.example to start. The root .env only sets the
     # ${...} variables used in this compose file.
@@ -42,6 +46,8 @@ services:
         required: false
     volumes:
       - vulndb-data:/app/data
+      # Edit the target list without rebuilding the image.
+      - ./backend/eval/targets.txt:/app/eval/targets.txt:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
       interval: 30s

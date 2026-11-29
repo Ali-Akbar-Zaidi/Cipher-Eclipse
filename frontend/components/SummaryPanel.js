@@ -9,11 +9,12 @@ const PRIORITY_STYLE = {
   long_term: "bg-zinc-800 text-zinc-300 ring-zinc-500/40",
 };
 
-function Entities({ item, onSelect }) {
+function Entities({ item, onSelect, domain }) {
   const chips = [
     ...(item.cve_ids || []).map((x) => ["c:" + x, x]),
     ...(item.ips || []).map((x) => ["i:" + x, x]),
-    ...(item.hosts || []).map((x) => ["s:" + x, x]),
+    // the root domain is the "d:" node in the graph, every other host a subdomain node
+    ...(item.hosts || []).map((x) => [(x === domain ? "d:" : "s:") + x, x]),
   ];
   if (!chips.length) return null;
   return (
@@ -45,7 +46,7 @@ function ValidationBadge({ summary }) {
   return <span className={`rounded px-2 py-0.5 text-[11px] ring-1 ${tone}`} title={summary.note || ""}>{text}</span>;
 }
 
-export default function SummaryPanel({ summary, onSelect }) {
+export default function SummaryPanel({ summary, domain, onSelect }) {
   if (!summary) return null;
   if (summary.generator === "none") {
     return <section className="ce-panel p-5 text-sm text-zinc-400">Summary unavailable.</section>;
@@ -74,7 +75,7 @@ export default function SummaryPanel({ summary, onSelect }) {
                   <span className="text-sm font-medium text-zinc-100">{f.title}</span>
                 </div>
                 <p className="mt-1 text-[13px] leading-relaxed text-zinc-400">{f.detail}</p>
-                <Entities item={f} onSelect={onSelect} />
+                <Entities item={f} domain={domain} onSelect={onSelect} />
               </li>
             ))}
           </ol>
@@ -86,7 +87,7 @@ export default function SummaryPanel({ summary, onSelect }) {
               <li key={i} className="rounded-md border border-[var(--line)] bg-black/20 p-3">
                 <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ring-1 ${PRIORITY_STYLE[r.priority]}`}>{PRIORITY_LABEL[r.priority]}</span>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-300">{r.action}</p>
-                <Entities item={r} onSelect={onSelect} />
+                <Entities item={r} domain={domain} onSelect={onSelect} />
               </li>
             ))}
           </ol>

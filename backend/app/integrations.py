@@ -42,6 +42,7 @@ async def lookup_internetdb(ips: list[str], session: aiohttp.ClientSession,
 
 
 async def score_vulnerabilities(vulns: list[dict[str, Any]],
-                                hosts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+                                hosts: dict[str, dict[str, Any]],
+                                mode: str | None = None) -> list[dict[str, Any]]:
     # sklearn inference is CPU work: keep it off the event loop.
-    return await asyncio.to_thread(_score, vulns, hosts)
+    return await asyncio.to_thread(_score, vulns, hosts, None, mode)

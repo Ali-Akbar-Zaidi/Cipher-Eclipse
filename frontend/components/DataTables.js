@@ -71,7 +71,7 @@ function VulnTable({ scan, query, onSelect, selectedId }) {
         <tr className="border-b border-[var(--line)]">
           <SortHeader label="CVE" k="cve_id" sort={sort} setSort={setSort} />
           <SortHeader label="Severity" k="severity" sort={sort} setSort={setSort} />
-          <SortHeader label="Risk score" k="risk_score" sort={sort} setSort={setSort} align="right" title="0-100 Risk Priority Score (CVSS, EPSS, exposure and the KEV model)" />
+          <SortHeader label="Risk score" k="risk_score" sort={sort} setSort={setSort} align="right" title={scan.ranking?.description || "0-100 Risk Priority Score"} />
           <SortHeader label="CVSS" k="cvss_score" sort={sort} setSort={setSort} align="right" />
           <SortHeader label="EPSS" k="epss_score" sort={sort} setSort={setSort} align="right" title="Probability of exploitation in the next 30 days (FIRST EPSS)" />
           <SortHeader label="KEV prob." k="kev_probability" sort={sort} setSort={setSort} align="right" title="Classifier estimate that the CVE is in CISA KEV" />

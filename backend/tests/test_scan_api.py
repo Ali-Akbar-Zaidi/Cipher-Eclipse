@@ -160,3 +160,27 @@ def test_unknown_scan_is_404(client):
 
 def test_health_reports_pipeline_modules(client):
     assert client.get("/health").json()["pipeline"] == integrations.PIPELINE_SOURCES
+
+
+def test_unlisted_domain_is_403_when_allowlist_is_set(client, monkeypatch, tmp_path):
+    f = tmp_path / "targets.txt"
+    f.write_text("# authorised targets\nnmap.org\n")
+    monkeypatch.setattr(main_mod, "settings", main_mod.settings.__class__(scan_allowlist_file=str(f)))
+    r = client.post("/api/scan", json={"domain": "example.com", "use_llm": False})
+    assert r.status_code == 403 and "not an authorised target" in r.json()["detail"]
+    assert client.get("/api/ingest", params={"domain": "example.com"}).status_code == 403
+    health = client.get("/health").json()
+    assert health["allowlist_enforced"] and health["allowed_targets"] == ["nmap.org"]
+
+
+def test_listed_domain_is_scanned_when_allowlist_is_set(client, monkeypatch, tmp_path):
+    f = tmp_path / "allowed.txt"
+    f.write_text("example.com\n")
+    monkeypatch.setattr(main_mod, "settings", main_mod.settings.__class__(scan_allowlist_file=str(f)))
+    assert client.post("/api/scan", json={"domain": "example.com", "use_llm": False}).status_code == 200
+
+
+def test_default_ranking_is_weighted(client):
+    body = client.post("/api/scan", json={"domain": "example.com", "use_llm": False}).json()
+    assert body["ranking"]["mode"] == "weighted"
+    assert all(v["risk_score"] == v["weighted_score"] for v in body["vulnerabilities"])

@@ -10,7 +10,10 @@ Inputs (from the scan orchestrator)
 Output: the same dicts, each gaining
     kev_probability   model estimate (0-1) that the CVE is in CISA KEV
     weighted_score    transparent score (0-100) from CVSS, EPSS and exposure
-    risk_score        final Risk Priority Score (0-100) used for ranking
+    combined_score    0.5 x weighted_score + 0.5 x model_score (None without a model)
+    risk_score        final Risk Priority Score (0-100) used for ranking:
+                      weighted_score (mode "weighted", the default) or
+                      combined_score (mode "combined")
     risk_factors      the parts that add up to risk_score, for the dashboard
 
 Formulas
@@ -21,11 +24,18 @@ Formulas
                       (+0.1, capped at 1.0, if InternetDB tags the product end-of-life)
     weighted_score  = 100 x (0.32 x CVSS/10 + 0.48 x EPSS + 0.20 x exposure)
     model_score     = 100 x min(1, p_KEV / 0.5)
-    risk_score      = 0.5 x weighted_score + 0.5 x model_score
+    combined_score  = 0.5 x weighted_score + 0.5 x model_score
 
-The weighted score is the proposal's "transparent" method; the classifier is
-what the project tests on top of it. KEV membership itself is never an input.
-If the model file is missing the risk score falls back to the weighted score.
+Ranking mode (RISK_MODE environment variable, or the `mode` argument)
+    weighted  (default) risk_score = weighted_score. The proposal makes the
+              transparent weighted score the MAIN ranking method and the
+              classifier an experiment tested against it (objective 3).
+    combined  risk_score = combined_score. Switch to this only if the ranking
+              evaluation (python -m eval.ranking_quality) shows the classifier
+              really improves on the weighted score.
+Both scores and p_KEV are always computed and returned, so the dashboard and
+the evaluation can compare them whatever the mode. KEV membership itself is
+never an input. Without a model file, combined mode falls back to weighted.
 """
 
 from __future__ import annotations
@@ -45,6 +55,17 @@ logger = logging.getLogger("pipeline.risk")
 W_CVSS, W_EPSS, W_EXPOSURE = 0.32, 0.48, 0.20
 P_SATURATE = 0.5          # p_KEV at which the model component maxes out
 MODEL_WEIGHT = 0.5
+RISK_MODES = ("weighted", "combined")
+DEFAULT_RISK_MODE = "weighted"
+
+
+def risk_mode(mode: str | None = None) -> str:
+    """Validated ranking mode: explicit argument, else $RISK_MODE, else 'weighted'."""
+    value = (mode or os.environ.get("RISK_MODE") or DEFAULT_RISK_MODE).strip().lower()
+    if value not in RISK_MODES:
+        logger.warning("Unknown RISK_MODE %r; using %r", value, DEFAULT_RISK_MODE)
+        return DEFAULT_RISK_MODE
+    return value
 
 # Services that should essentially never face the internet.
 HIGH_EXPOSURE_PORTS = frozenset({
@@ -103,7 +124,8 @@ def _clip01(x: float | None) -> float:
 
 
 def score_vulnerabilities(vulns: list[dict[str, Any]], hosts: dict[str, dict[str, Any]],
-                          model=None) -> list[dict[str, Any]]:
+                          model=None, mode: str | None = None) -> list[dict[str, Any]]:
+    mode = risk_mode(mode)
     probs = predict_kev(vulns, model)
     for i, v in enumerate(vulns):
         cvss = _clip01((v.get("cvss_score") or 0) / 10.0)
@@ -117,9 +139,11 @@ def score_vulnerabilities(vulns: list[dict[str, Any]], hosts: dict[str, dict[str
         }
         weighted = sum(parts.values())
         v["weighted_score"] = round(weighted, 1)
+        v["risk_mode"] = mode
 
         if probs is None:
             v["kev_probability"] = None
+            v["combined_score"] = None
             v["risk_score"] = round(weighted, 1)
             v["risk_factors"] = {**parts, "model": None, "exposure_level": exposure}
             continue
@@ -127,7 +151,12 @@ def score_vulnerabilities(vulns: list[dict[str, Any]], hosts: dict[str, dict[str
         p = float(probs[i])
         model_score = 100 * min(1.0, p / P_SATURATE)
         v["kev_probability"] = round(p, 4)
-        v["risk_score"] = round((1 - MODEL_WEIGHT) * weighted + MODEL_WEIGHT * model_score, 1)
+        v["combined_score"] = round((1 - MODEL_WEIGHT) * weighted + MODEL_WEIGHT * model_score, 1)
+        if mode == "weighted":
+            v["risk_score"] = v["weighted_score"]
+            v["risk_factors"] = {**parts, "model": None, "exposure_level": exposure}
+            continue
+        v["risk_score"] = v["combined_score"]
         v["risk_factors"] = {
             "cvss": round(parts["cvss"] * (1 - MODEL_WEIGHT), 2),
             "epss": round(parts["epss"] * (1 - MODEL_WEIGHT), 2),
