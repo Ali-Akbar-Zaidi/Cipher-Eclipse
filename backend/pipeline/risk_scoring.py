@@ -1,0 +1,138 @@
+"""
+Risk scoring engine: live inference on the KEV classifier + a transparent
+weighted score, combined into one 0-100 Risk Priority Score per CVE.
+
+Inputs (from the scan orchestrator)
+    vulns: [{"cve_id", "cvss_score", "epss_score", "hosts": [ip, ...], ...}]
+           CVSS/EPSS already filled from the local NVD/EPSS SQLite cache.
+    hosts: {ip: {"ports": [...], "tags": [...], ...}}  (Shodan InternetDB data)
+
+Output: the same dicts, each gaining
+    kev_probability   model estimate (0-1) that the CVE is in CISA KEV
+    weighted_score    transparent score (0-100) from CVSS, EPSS and exposure
+    risk_score        final Risk Priority Score (0-100) used for ranking
+    risk_factors      the parts that add up to risk_score, for the dashboard
+
+Formulas
+    exposure        = 1.0  host exposes remote-admin / database / file-sharing /
+                           cleartext ports (SSH, RDP, SMB, MySQL, Redis, ...)
+                      0.7  only web ports
+                      0.5  nothing notable (or ports unknown)
+                      (+0.1, capped at 1.0, if InternetDB tags the product end-of-life)
+    weighted_score  = 100 x (0.32 x CVSS/10 + 0.48 x EPSS + 0.20 x exposure)
+    model_score     = 100 x min(1, p_KEV / 0.5)
+    risk_score      = 0.5 x weighted_score + 0.5 x model_score
+
+The weighted score is the proposal's "transparent" method; the classifier is
+what the project tests on top of it. KEV membership itself is never an input.
+If the model file is missing the risk score falls back to the weighted score.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from ml.features import FEATURES, MODEL_PATH, to_matrix
+
+logger = logging.getLogger("pipeline.risk")
+
+W_CVSS, W_EPSS, W_EXPOSURE = 0.32, 0.48, 0.20
+P_SATURATE = 0.5          # p_KEV at which the model component maxes out
+MODEL_WEIGHT = 0.5
+
+# Services that should essentially never face the internet.
+HIGH_EXPOSURE_PORTS = frozenset({
+    21, 22, 23, 25, 110, 111, 135, 139, 143, 445, 1433, 1521, 2049, 2375, 2376, 3306,
+    3389, 5432, 5900, 5984, 6379, 7001, 9042, 9200, 11211, 27017,
+})
+WEB_PORTS = frozenset({80, 443, 8000, 8008, 8080, 8443, 8888})
+
+
+@lru_cache(maxsize=2)
+def load_model(path: str | None = None):
+    """Load the pickled sklearn pipeline once per process; None if unavailable."""
+    import joblib
+
+    model_path = Path(path or os.environ.get("KEV_MODEL_PATH") or MODEL_PATH)
+    if not model_path.exists():
+        logger.warning("KEV model not found at %s; risk_score = weighted_score", model_path)
+        return None
+    model = joblib.load(model_path)
+    n = getattr(model, "n_features_in_", len(FEATURES))
+    if not hasattr(model, "predict_proba") or n != len(FEATURES):
+        raise ValueError(f"{model_path} is not a {len(FEATURES)}-feature classifier")
+    return model
+
+
+def host_exposure(host: dict[str, Any] | None) -> float:
+    if not host:
+        return 0.5
+    ports = set(host.get("ports") or [])
+    if ports & HIGH_EXPOSURE_PORTS:
+        level = 1.0
+    elif ports & WEB_PORTS:
+        level = 0.7
+    else:
+        level = 0.5
+    if "eol-product" in (host.get("tags") or []) or "eol-os" in (host.get("tags") or []):
+        level = min(1.0, level + 0.1)
+    return level
+
+
+def predict_kev(vulns: list[dict[str, Any]], model=None) -> np.ndarray | None:
+    model = model if model is not None else load_model()
+    if model is None or not vulns:
+        return None
+    return model.predict_proba(to_matrix(vulns))[:, 1]
+
+
+def _clip01(x: float | None) -> float:
+    if x is None:
+        return 0.0
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return 0.0
+    return 0.0 if np.isnan(x) else min(1.0, max(0.0, x))
+
+
+def score_vulnerabilities(vulns: list[dict[str, Any]], hosts: dict[str, dict[str, Any]],
+                          model=None) -> list[dict[str, Any]]:
+    probs = predict_kev(vulns, model)
+    for i, v in enumerate(vulns):
+        cvss = _clip01((v.get("cvss_score") or 0) / 10.0)
+        epss = _clip01(v.get("epss_score"))
+        exposure = max((host_exposure(hosts.get(ip)) for ip in v.get("hosts") or []), default=0.5)
+
+        parts = {
+            "cvss": round(100 * W_CVSS * cvss, 2),
+            "epss": round(100 * W_EPSS * epss, 2),
+            "exposure": round(100 * W_EXPOSURE * exposure, 2),
+        }
+        weighted = sum(parts.values())
+        v["weighted_score"] = round(weighted, 1)
+
+        if probs is None:
+            v["kev_probability"] = None
+            v["risk_score"] = round(weighted, 1)
+            v["risk_factors"] = {**parts, "model": None, "exposure_level": exposure}
+            continue
+
+        p = float(probs[i])
+        model_score = 100 * min(1.0, p / P_SATURATE)
+        v["kev_probability"] = round(p, 4)
+        v["risk_score"] = round((1 - MODEL_WEIGHT) * weighted + MODEL_WEIGHT * model_score, 1)
+        v["risk_factors"] = {
+            "cvss": round(parts["cvss"] * (1 - MODEL_WEIGHT), 2),
+            "epss": round(parts["epss"] * (1 - MODEL_WEIGHT), 2),
+            "exposure": round(parts["exposure"] * (1 - MODEL_WEIGHT), 2),
+            "model": round(model_score * MODEL_WEIGHT, 2),
+            "exposure_level": exposure,
+        }
+    return vulns

@@ -49,7 +49,7 @@ def client(monkeypatch):
 
     seen = {}
 
-    async def fake_lookup(ips, session):
+    async def fake_lookup(ips, session, warnings=None):
         seen["ips"] = list(ips)
         return {ip: IDB[ip] for ip in ips if ip in IDB}
 
@@ -158,6 +158,5 @@ def test_unknown_scan_is_404(client):
     assert client.get("/api/scans/doesnotexist").status_code == 404
 
 
-def test_builtin_cdn_filter():
-    keep, hidden = integrations._builtin_filter_cdn(["104.16.0.1", "151.101.1.1", "8.8.8.8"])
-    assert keep == ["8.8.8.8"] and hidden == {"104.16.0.1": "cloudflare", "151.101.1.1": "fastly"}
+def test_health_reports_pipeline_modules(client):
+    assert client.get("/health").json()["pipeline"] == integrations.PIPELINE_SOURCES

@@ -78,7 +78,7 @@ async def run_scan(
     t = lap("cdn_filter", t)
 
     # 3. Shodan InternetDB ---------------------------------------------------
-    idb = await lookup_internetdb(scannable, session)
+    idb = await lookup_internetdb(scannable, session, warnings)
     t = lap("internetdb", t)
 
     ip_subs: dict[str, set[str]] = {}

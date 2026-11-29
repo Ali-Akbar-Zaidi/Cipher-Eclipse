@@ -52,6 +52,17 @@ export default function DetailsPanel({ scan, selectedId, onSelect }) {
         <Row label="CVSS">{fmtNum(v.cvss_score)} {v.cvss_version ? <span className="text-zinc-500">v{v.cvss_version}</span> : null}</Row>
         <Row label="EPSS">{fmtPct(v.epss_score, 2)} {v.epss_percentile != null ? <span className="text-zinc-500">(p{Math.round(v.epss_percentile * 100)})</span> : null}</Row>
         <Row label="KEV probability">{fmtPct(v.kev_probability, 1)}</Row>
+        <Row label="Weighted score">{fmtNum(v.weighted_score)} <span className="text-zinc-500">(CVSS · EPSS · exposure)</span></Row>
+        {v.risk_factors ? (
+          <Row label="Risk made of">
+            <span className="font-mono text-[11px] text-zinc-400">
+              {[["CVSS", v.risk_factors.cvss], ["EPSS", v.risk_factors.epss], ["exposure", v.risk_factors.exposure], ["model", v.risk_factors.model]]
+                .filter(([, x]) => x != null)
+                .map(([k, x]) => `${k} ${Math.round(x)}`)
+                .join(" + ")}
+            </span>
+          </Row>
+        ) : null}
         <Row label="Published">{v.published ? v.published.slice(0, 10) : "—"}</Row>
         <Row label="Hosts"><List items={v.hosts.map((ip) => ["i:" + ip, ip])} onPick={onSelect} /></Row>
         <Row label="Confidence">Potential{v.backport_suspect ? " · possible back-port" : ""}</Row>
