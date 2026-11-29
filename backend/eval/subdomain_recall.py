@@ -106,6 +106,20 @@ class RecallResult:
     ours_live_count: int | None = None
     live_overlap: int | None = None
     live_recall: float | None = None
+    # Wildcard DNS: every name under the zone resolves, so "live" proves nothing.
+    # Detected with random-label probes (method "probe") or, for results without
+    # probes, when >= 90% of a large baseline resolves (method "resolution_rate").
+    # Live recall is then computed only over names that resolve to non-wildcard
+    # addresses, or left out when that cannot be done.
+    wildcard_dns: bool | None = None
+    wildcard_method: str | None = None
+    wildcard_ips: list[str] = field(default_factory=list)
+    # Consensus baseline: names reported by at least two tools. Passive aggregators
+    # also return names seen once in passive DNS (typos, spam, wildcard artefacts);
+    # names two independent tools agree on are much more likely to be real.
+    consensus_count: int | None = None
+    consensus_overlap: int | None = None
+    consensus_recall: float | None = None
     # Per-tool breakdown: {"subfinder": {"count": n, "recall": r}, "amass": {...}}
     by_source: dict[str, dict[str, float | int | None]] = field(default_factory=dict)
     # Our ingestion run time for this domain (None if loaded from a cached file
@@ -158,12 +172,31 @@ def compute_recall(
             "unique_to_tool": len(names - ours - set().union(
                 *(v for k, v in sources.items() if k != tool))),
         }
+    if sources and len(sources) >= 2:
+        consensus = {n for n in baseline if sum(n in v for v in sources.values()) >= 2}
+        res.consensus_count = len(consensus)
+        res.consensus_overlap = len(ours & consensus)
+        res.consensus_recall = _ratio(len(ours & consensus), len(consensus))
     if ours_live is not None and baseline_live is not None:
         live_inter = ours_live & baseline_live
         res.baseline_live_count = len(baseline_live)
         res.ours_live_count = len(ours_live)
         res.live_overlap = len(live_inter)
         res.live_recall = _ratio(len(live_inter), len(baseline_live))
+    return apply_wildcard_rule(res)
+
+
+WILDCARD_RATE = 0.9
+WILDCARD_MIN_NAMES = 50
+
+
+def apply_wildcard_rule(res: RecallResult) -> RecallResult:
+    """Without a probe result, treat a large baseline that almost entirely resolves as wildcard DNS."""
+    if (res.wildcard_dns is None and res.baseline_live_count is not None
+            and res.baseline_count >= WILDCARD_MIN_NAMES
+            and res.baseline_live_count >= WILDCARD_RATE * res.baseline_count):
+        res.wildcard_dns, res.wildcard_method = True, "resolution_rate"
+        res.live_recall = None  # resolution cannot tell real names from wildcard answers
     return res
 
 
@@ -187,6 +220,11 @@ def aggregate(results: list[RecallResult]) -> dict[str, float | int | None]:
     if timed:
         out["mean_runtime_seconds"] = round(sum(timed) / len(timed), 2)
         out["max_runtime_seconds"] = round(max(timed), 2)
+    cons = [r for r in results if r.consensus_recall is not None]
+    if cons:
+        out["macro_consensus_recall"] = round(sum(r.consensus_recall for r in cons) / len(cons), 4)
+        out["micro_consensus_recall"] = _ratio(sum(r.consensus_overlap for r in cons),
+                                               sum(r.consensus_count for r in cons))
     if live:
         out["macro_live_recall"] = round(sum(r.live_recall for r in live) / len(live), 4)
         out["micro_live_recall"] = _ratio(
@@ -307,10 +345,28 @@ def ours_from_ingestion(result: dict) -> tuple[set[str], set[str]]:
     return discovered, resolved
 
 
-async def resolve_live(names: set[str], resolver: SubdomainResolver) -> set[str]:
-    """Which of `names` resolve right now? No cap: this is measurement, not a scan."""
+async def resolve_live(names: set[str], resolver: SubdomainResolver,
+                       exclude_ips: set[str] | None = None) -> set[str]:
+    """
+    Which of `names` resolve right now? No cap: this is measurement, not a scan.
+    With `exclude_ips` (a wildcard zone's answers), a name counts only if it
+    resolves to at least one other address.
+    """
+    if not names:
+        return set()
     res = await resolver.resolve_many(names, max_resolved=max(len(names), 1))
-    return set(res.resolved)
+    if not exclude_ips:
+        return set(res.resolved)
+    return {n for n, ips in res.resolved.items() if set(ips) - exclude_ips}
+
+
+async def wildcard_ips(domain: str, resolver: SubdomainResolver, probes: int = 2) -> set[str]:
+    """Addresses that random, certainly-unregistered labels under `domain` resolve to."""
+    import secrets
+
+    names = {f"ce-wildcard-{secrets.token_hex(6)}.{domain}" for _ in range(probes)}
+    res = await resolver.resolve_many(names, max_resolved=probes)
+    return {ip for ips in res.resolved.values() for ip in ips}
 
 
 async def evaluate_target(
@@ -344,10 +400,20 @@ async def evaluate_target(
 
     # --- optional live comparison ---
     if resolver is not None:
-        baseline_live = await resolve_live(baseline, resolver)
-        return compute_recall(domain, ours_all, baseline,
-                              ours_live=ours_resolved, baseline_live=baseline_live,
-                              sources=sources, duration=duration)
+        wild = await wildcard_ips(domain, resolver)
+        if wild:
+            logger.info("[%s] wildcard DNS (%s): live recall uses only names on other addresses",
+                        domain, ", ".join(sorted(wild)))
+        baseline_live = await resolve_live(baseline, resolver, wild)
+        ours_live = await resolve_live(ours_resolved, resolver, wild) if wild else ours_resolved
+        res = compute_recall(domain, ours_all, baseline, sources=sources, duration=duration)
+        res.wildcard_dns, res.wildcard_method = bool(wild), "probe"
+        res.wildcard_ips = sorted(wild)
+        live_inter = ours_live & baseline_live
+        res.baseline_live_count, res.ours_live_count = len(baseline_live), len(ours_live)
+        res.live_overlap = len(live_inter)
+        res.live_recall = _ratio(len(live_inter), len(baseline_live))
+        return res
     return compute_recall(domain, ours_all, baseline, sources=sources, duration=duration)
 
 
@@ -386,21 +452,35 @@ def write_reports(results: list[RecallResult], summary: dict, out_dir: Path) -> 
     lines = [
         f"# Subdomain Recall vs {' + '.join(tools) or 'baseline'} combined ({stamp})",
         "",
-        f"| Target | Ours | Baseline (union) | Overlap | Recall | Live recall | Jaccard |{tool_hdr} Run time |",
-        "|---|---:|---:|---:|---:|---:|---:|" + "---:|" * len(tools) + "---:|",
+        f"| Target | Ours | Baseline (union) | Overlap | Recall | Consensus baseline | Consensus recall "
+        f"| Live recall | Wildcard DNS | Jaccard |{tool_hdr} Run time |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|---:|" + "---:|" * len(tools) + "---:|",
     ]
     for r in results:
         per_tool = "".join(f" {_pct(r.by_source.get(t, {}).get('recall'))} |" for t in tools)
         rt = "n/a" if r.ours_duration_seconds is None else f"{r.ours_duration_seconds:.1f}s"
+        wild = ("n/a" if r.wildcard_dns is None else "no" if not r.wildcard_dns
+                else "yes (probe)" if r.wildcard_method == "probe" else "likely")
+        cons = "n/a" if r.consensus_count is None else str(r.consensus_count)
         lines.append(
-            f"| {r.target} | {r.ours_count} | {r.baseline_count} | {r.overlap} | "
-            f"{_pct(r.recall)} | {_pct(r.live_recall)} | {_pct(r.jaccard)} |{per_tool} {rt} |"
+            f"| {r.target} | {r.ours_count} | {r.baseline_count} | {r.overlap} | {_pct(r.recall)} | {cons} | "
+            f"{_pct(r.consensus_recall)} | {_pct(r.live_recall)} | {wild} | {_pct(r.jaccard)} |{per_tool} {rt} |"
         )
     lines += [
         "",
         f"**Macro recall:** {_pct(summary.get('macro_recall'))}  ",
         f"**Micro recall:** {_pct(summary.get('micro_recall'))}",
     ]
+    if "macro_consensus_recall" in summary:
+        lines += [
+            f"  \n**Macro consensus recall:** {_pct(summary['macro_consensus_recall'])}  ",
+            f"**Micro consensus recall:** {_pct(summary['micro_consensus_recall'])} "
+            "(baseline = names reported by at least two tools)",
+        ]
+    if any(r.wildcard_dns for r in results):
+        lines += ["", "Wildcard DNS: every name under the zone resolves, so the baseline also holds names "
+                      "that were only ever wildcard answers or passive-DNS noise. Live recall there counts only "
+                      "names on non-wildcard addresses (probe) or is left out (likely, no probe)."]
     if "macro_live_recall" in summary:
         lines += [
             f"  \n**Macro live recall:** {_pct(summary['macro_live_recall'])}  ",

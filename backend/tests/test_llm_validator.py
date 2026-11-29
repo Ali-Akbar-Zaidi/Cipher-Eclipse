@@ -168,3 +168,56 @@ def test_context_only_contains_scan_entities(evidence):
     ctx = build_context(SCAN)
     for kind, value in extract_entities(str(ctx), "example.com"):
         assert evidence.known(kind, value), (kind, value)
+
+
+# --- passive coverage gaps: "no data" must never read as "secure" ----------------------------
+NO_DATA_SCAN = {
+    "domain": "vulnweb.com",
+    "stats": {"subdomains": 1, "unique_ips": 1, "origin_hidden": 0, "hosts_with_data": 0,
+              "vulnerabilities": 0, "certificates_seen": 0},
+    "subdomains": [{"name": "vulnweb.com", "ips": ["44.228.249.3"]}],
+    "hosts": [{"ip": "44.228.249.3", "subdomains": ["vulnweb.com"], "origin_hidden": False, "cdn": None,
+               "internetdb": False, "ports": [], "hostnames": [], "cpes": [], "tags": [], "cves": [],
+               "max_risk": None}],
+    "vulnerabilities": [],
+}
+
+
+def test_context_reports_ips_without_internetdb_data():
+    cov = build_context(NO_DATA_SCAN)["data_coverage"]
+    assert cov["ips_scanned"] == 1 and cov["ips_with_internetdb_data"] == 0
+    assert cov["ips_without_internetdb_data"] == ["44.228.249.3"]
+    assert "unknown, not absent" in cov["meaning"]
+
+
+def test_full_coverage_adds_no_limitation():
+    from app.llm.summary import coverage_limitation
+    assert coverage_limitation(SCAN) is None  # every non-CDN host has data; CDN hosts are not counted
+
+
+def test_template_for_no_data_scan_says_unknown_not_clean():
+    from app.llm.summary import coverage_limitation
+    t = template_summary(NO_DATA_SCAN)
+    assert "unknown rather than clean" in t["executive_summary"]
+    assert t["recommendations"][0]["ips"] == ["44.228.249.3"]
+    assert "no data for the one scanned IP address, so" in coverage_limitation(NO_DATA_SCAN)
+    res = validate_summary(t, EvidenceIndex.from_scan(NO_DATA_SCAN))
+    assert res.status == "accepted", res.report()
+
+
+@pytest.mark.asyncio
+async def test_llm_summary_always_carries_the_coverage_limitation(monkeypatch):
+    from app.llm import summary as summary_mod
+
+    async def fake_llm(context):
+        assert context["data_coverage"]["ips_without_internetdb_data"] == ["44.228.249.3"]
+        return ({"headline": "vulnweb.com has no open ports.", "overall_risk": "informational",
+                 "executive_summary": "Nothing was found.", "key_findings": [], "recommendations": [],
+                 "limitations": ["Shodan InternetDB had no record for 44.228.249.3, so its ports are unknown.",
+                                 "Passive only."]}, "fake-model")
+
+    monkeypatch.setattr(summary_mod, "call_llm", fake_llm)
+    out = await summary_mod.generate_summary(NO_DATA_SCAN)
+    assert out["generator"] == "llm"
+    assert out["limitations"][0].startswith("Shodan InternetDB had no data for the one scanned IP address")
+    assert out["limitations"][1:] == ["Passive only."]  # the model's duplicate of the gap is dropped

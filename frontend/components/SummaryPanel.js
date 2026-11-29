@@ -20,7 +20,7 @@ function Entities({ item, onSelect, domain }) {
   return (
     <div className="mt-1.5 flex flex-wrap gap-1">
       {chips.map(([id, label]) => (
-        <button key={id} type="button" onClick={() => onSelect(id)} className="rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[11px] text-zinc-300 hover:bg-amber-400/15 hover:text-amber-200">
+        <button key={id} type="button" onClick={() => onSelect(id)} className="rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[11px] text-zinc-300 hover:bg-red-500/15 hover:text-red-100">
           {label}
         </button>
       ))}
@@ -55,7 +55,7 @@ export default function SummaryPanel({ summary, domain, onSelect }) {
     <section className="ce-panel p-5">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">Executive summary</h2>
-        <SeverityBadge severity={(summary.overall_risk || "none").toUpperCase() === "INFORMATIONAL" ? "NONE" : (summary.overall_risk || "NONE").toUpperCase()} />
+        <SeverityBadge severity={(summary.overall_risk || "none").toUpperCase() === "INFORMATIONAL" ? "INFO" : (summary.overall_risk || "NONE").toUpperCase()} />
         <span className="ml-auto flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
           {summary.generator === "llm" && summary.model ? <span className="font-mono">{summary.model}</span> : null}
           <ValidationBadge summary={summary} />
@@ -71,7 +71,7 @@ export default function SummaryPanel({ summary, domain, onSelect }) {
             {(summary.key_findings || []).map((f, i) => (
               <li key={i} className="rounded-md border border-[var(--line)] bg-black/20 p-3">
                 <div className="flex items-start gap-2">
-                  <SeverityBadge severity={f.severity === "informational" ? "NONE" : f.severity.toUpperCase()} />
+                  <SeverityBadge severity={f.severity === "informational" ? "INFO" : f.severity.toUpperCase()} />
                   <span className="text-sm font-medium text-zinc-100">{f.title}</span>
                 </div>
                 <p className="mt-1 text-[13px] leading-relaxed text-zinc-400">{f.detail}</p>

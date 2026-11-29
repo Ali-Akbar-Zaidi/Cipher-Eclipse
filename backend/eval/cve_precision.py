@@ -123,10 +123,10 @@ def load_findings(scan: Any) -> list[Finding]:
         if not isinstance(item, dict):
             continue
         ip = str(item.get("ip") or item.get("host") or "").strip()
-        if "vulns" in item:  # InternetDB host record
+        if "vulns" in item or "cves" in item:  # InternetDB host record / Cipher Eclipse scan host
             evidence = [str(c) for c in item.get("cpes") or []]
             evidence += [str(b) for b in item.get("banners") or []]
-            cves = item.get("vulns") or []
+            cves = item.get("vulns") or item.get("cves") or []
         else:  # flat finding
             evidence = [str(item[k]) for k in ("cpe", "banner", "product", "version") if item.get(k)]
             evidence += [str(c) for c in item.get("cpes") or []]

@@ -18,7 +18,7 @@ function List({ items, mono = true, onPick }) {
     <div className="flex flex-wrap justify-end gap-1">
       {items.map(([id, label]) =>
         onPick && id ? (
-          <button key={label} type="button" onClick={() => onPick(id)} className={`rounded bg-white/[0.05] px-1.5 py-0.5 text-[11px] hover:bg-amber-400/15 hover:text-amber-200 ${mono ? "font-mono" : ""}`}>{label}</button>
+          <button key={label} type="button" onClick={() => onPick(id)} className={`rounded bg-white/[0.05] px-1.5 py-0.5 text-[11px] hover:bg-red-500/15 hover:text-red-100 ${mono ? "font-mono" : ""}`}>{label}</button>
         ) : (
           <span key={label} className={`rounded bg-white/[0.05] px-1.5 py-0.5 text-[11px] ${mono ? "font-mono" : ""}`}>{label}</span>
         ),
@@ -70,7 +70,7 @@ export default function DetailsPanel({ scan, selectedId, onSelect }) {
         <Row label="Hosts"><List items={v.hosts.map((ip) => ["i:" + ip, ip])} onPick={onSelect} /></Row>
         <Row label="Confidence">Potential{v.backport_suspect ? " · possible back-port" : ""}</Row>
         <p className="mt-3 text-[13px] leading-relaxed text-zinc-400">{v.description || "No NVD description in the local cache."}</p>
-        <a className="mt-3 inline-block text-xs text-amber-300 hover:underline" href={`https://nvd.nist.gov/vuln/detail/${v.cve_id}`} target="_blank" rel="noreferrer">Open in NVD ↗</a>
+        <a className="mt-3 inline-block text-xs text-red-300 hover:underline" href={`https://nvd.nist.gov/vuln/detail/${v.cve_id}`} target="_blank" rel="noreferrer">Open in NVD ↗</a>
       </div>
     );
   }
@@ -84,9 +84,11 @@ export default function DetailsPanel({ scan, selectedId, onSelect }) {
         <h3 className="font-mono text-base font-semibold text-zinc-100">{h.ip}</h3>
         <p className="mt-0.5 text-xs text-zinc-500">
           {h.origin_hidden
-            ? h.cdn_detection === "internetdb"
-              ? `CDN edge (${h.cdn}) recognised from Shodan data: its services belong to the CDN, so they are not shown`
-              : `Behind ${h.cdn}: origin hidden, not assessed`
+            ? h.cdn_detection === "platform-domain"
+              ? `Shared ${h.cdn} hosting: this address serves many other sites, so it is not assessed`
+              : h.cdn_detection === "internetdb"
+                ? `CDN edge (${h.cdn}) recognised from Shodan data: its services belong to the CDN, so they are not shown`
+                : `Behind ${h.cdn}: origin hidden, not assessed`
             : h.internetdb ? "Shodan InternetDB record" : "Shodan has no data for this IP"}
         </p>
         <div className="mt-3">

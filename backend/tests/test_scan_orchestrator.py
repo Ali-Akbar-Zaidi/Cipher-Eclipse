@@ -131,3 +131,29 @@ def test_allowlist_file_changes_are_picked_up(tmp_path: Path):
     f.write_text("nmap.org\nexample.com\n")
     os.utime(f, (f.stat().st_atime, f.stat().st_mtime + 5))
     check_authorised("example.com", str(f))
+
+
+def test_site_on_shared_platform_is_not_blamed_for_the_platform(monkeypatch, faked):
+    """myname.netlify.app resolves to Netlify's shared edge: its ports/CPEs are Netlify's, not the site's."""
+    async def fake_ingest(domain, session=None, max_resolved=500, **_):
+        return {**INGEST, "domain": "me.netlify.app", "subdomains": {"me.netlify.app": ["93.184.216.34"]},
+                "unique_ips": ["93.184.216.34"]}
+
+    monkeypatch.setattr(scan_mod, "run_ingestion", fake_ingest)
+    body = asyncio.run(scan_mod.run_scan("me.netlify.app", session=None, vulndb=FakeDB(), use_llm=False))
+    host = body["hosts"][0]
+    assert host["origin_hidden"] and host["cdn"] == "Netlify" and host["cdn_detection"] == "platform-domain"
+    assert host["ports"] == [] and body["vulnerabilities"] == []
+    assert faked["looked_up"] == []  # the platform's IPs are not even looked up
+    assert any("shared hosting" in w for w in body["warnings"])
+    assert body["stats"]["origin_hidden"] == 1
+    assert body["summary"]["limitations"][0].startswith("The site is hosted on Netlify's shared platform")
+
+
+@pytest.mark.parametrize("domain, platform", [
+    ("ali.netlify.app", "Netlify"), ("user.github.io", "GitHub Pages"), ("x.y.vercel.app", "Vercel"),
+    ("netlify.app", None), ("example.com", None), ("notnetlify.app", None),
+])
+def test_shared_platform(domain, platform):
+    from pipeline.cdn_filter import shared_platform
+    assert shared_platform(domain) == platform

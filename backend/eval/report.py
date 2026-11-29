@@ -12,6 +12,7 @@ that produces them, so the report can be regenerated as results come in.
     eval/results/ranking_quality.json    eval.ranking_quality    (ranking vs KEV)
     eval/results/llm_hallucination.json  eval.llm_hallucination  (report accuracy)
     ml/artifacts/kev_classifier_metrics.json                     (classifier training)
+    ml/artifacts/temporal/kev_temporal_metrics.json  ml.temporal (out-of-time, leakage-free)
 
 Real organisations are shown as "Target A", "Target B", ...; only the public
 test sites keep their names (proposal, section 3). Pass --no-anonymise for an
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from ml.features import METRICS_PATH
+from ml.temporal import ARTIFACT_DIR as TEMPORAL_DIR, leak_summary
 
 from .common import DEFAULT_RESULTS, DEFAULT_SCANS, Anonymiser, load_scans, num, pct
 
@@ -42,7 +44,10 @@ COMMANDS = {
                      "label the rows, then python -m eval.cve_precision score --labels eval/labels.csv",
     "ranking_quality": "python -m eval.ranking_quality --scans eval/scans/ --population",
     "llm_hallucination": "python -m eval.llm_hallucination collect (and optionally rerun --repeats 5)",
+    "temporal": "python -m ml.temporal --download --train-date 2024-05-15 --test-date 2025-05-15 "
+                "--horizon-days 365 (or run notebooks/kev_temporal_training.ipynb on Kaggle / Colab)",
 }
+TEMPORAL_METRICS = TEMPORAL_DIR / "kev_temporal_metrics.json"
 
 
 def _load(path: Path) -> dict[str, Any] | None:
@@ -123,19 +128,35 @@ def section_recall(recall: dict[str, Any] | None, anon: Anonymiser) -> list[str]
     s = recall.get("summary") or {}
     targets = recall.get("targets") or []
     anon.prime(t["target"] for t in targets)
-    lines += ["| Target | Ours | Baseline (union) | Overlap | Recall | Live recall | Jaccard |",
-              "|---|---:|---:|---:|---:|---:|---:|"]
+
+    def wild(t: dict[str, Any]) -> str:
+        w = t.get("wildcard_dns")
+        return "n/a" if w is None else "no" if not w else "yes" if t.get("wildcard_method") == "probe" else "likely"
+
+    def cons(t: dict[str, Any]) -> str:
+        return "n/a" if t.get("consensus_count") is None else str(t["consensus_count"])
+
+    lines += ["| Target | Ours | Baseline (union) | Overlap | Recall | Consensus baseline | Consensus recall "
+              "| Live recall | Wildcard DNS | Jaccard |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---|---:|"]
     for t in targets:
         lines.append(f"| {anon(t['target'])} | {t['ours_count']} | {t['baseline_count']} | {t['overlap']} | "
-                     f"{pct(t.get('recall'))} | {pct(t.get('live_recall'))} | {pct(t.get('jaccard'))} |")
+                     f"{pct(t.get('recall'))} | {cons(t)} | {pct(t.get('consensus_recall'))} | "
+                     f"{pct(t.get('live_recall'))} | {wild(t)} | {pct(t.get('jaccard'))} |")
     lines += ["", f"**Recall:** macro {pct(s.get('macro_recall'))}, micro {pct(s.get('micro_recall'))}."]
+    if "macro_consensus_recall" in s:
+        lines[-1] += (f" **Consensus recall** (names at least two tools agree on): macro "
+                      f"{pct(s['macro_consensus_recall'])}, micro {pct(s.get('micro_consensus_recall'))}.")
     if "macro_live_recall" in s:
         lines[-1] += (f" **Live recall** (baseline names that currently resolve): macro "
                       f"{pct(s['macro_live_recall'])}, micro {pct(s.get('micro_live_recall'))}.")
     lines += ["", "Cipher Eclipse uses Certificate Transparency only, while subfinder and Amass aggregate many "
               "sources, so names without a TLS certificate (or hidden behind wildcard certificates) are the "
-              "expected misses. Live recall is the number that matters for attack surface, because stale CT "
-              "names that no longer resolve are not exposed.", ""]
+              "expected misses. The union baseline also contains passive-DNS noise (typo and spam names seen "
+              "once), which is why the consensus baseline is reported too. Live recall is the number that "
+              "matters for attack surface, because names that no longer resolve are not exposed; under "
+              "wildcard DNS every name resolves, so it is computed only over names on non-wildcard addresses "
+              "or left out.", ""]
     return lines
 
 
@@ -145,7 +166,7 @@ def section_precision(prec: dict[str, Any] | None) -> list[str]:
         return lines + _missing("cve_precision")
     d, u = prec.get("distro_packaged") or {}, prec.get("upstream_or_unknown_build") or {}
     lines += [
-        f"- Findings checked by hand: {prec.get('labelled')} of {prec.get('findings_total')} "
+        f"- Findings labelled against the distribution security tracker: {prec.get('labelled')} of {prec.get('findings_total')} "
         f"across {prec.get('unique_hosts')} hosts ({prec.get('unknown')} could not be decided).",
         f"- **Precision: {pct(prec.get('precision'))}** (TP {prec.get('tp')}, FP {prec.get('fp')}).",
         f"- False positives caused by distribution back-ports: {prec.get('backport_fp')} "
@@ -161,7 +182,36 @@ def section_precision(prec: dict[str, Any] | None) -> list[str]:
     return lines
 
 
-def section_ranking(ranking: dict[str, Any] | None, ml: dict[str, Any] | None, anon: Anonymiser) -> list[str]:
+def section_temporal(temporal: dict[str, Any] | None) -> list[str]:
+    """Leakage-free numbers: EPSS takes KEV membership as an input, so current-EPSS results are optimistic."""
+    lines = ["#### Out-of-time check (no KEV leakage through EPSS)", "",
+             "EPSS uses membership of exploited-vulnerability lists, CISA KEV included, as a model input, so "
+             "evaluating current-EPSS rankers against KEV overstates them. The out-of-time run takes every feature "
+             "as of a past date, drops CVEs already in KEV on that date and asks which CVEs were added to KEV "
+             "afterwards.", ""]
+    if not temporal:
+        return lines + _missing("temporal")
+    tr, te = temporal["train"], temporal["test"]
+    lines += [f"Train snapshot {tr['date']} ({tr['cves']:,} CVEs, {tr['future_kev']:,} added to KEV later); "
+              f"test snapshot {te['date']} ({te['cves']:,} CVEs, {te['future_kev']:,} added to KEV within "
+              f"{temporal['horizon_days']} days).", "",
+              "| Ranker | AP | ROC-AUC | P@100 | ΔAP vs weighted [95% CI] |", "|---|---:|---:|---:|---|"]
+    for name, m in temporal["test_metrics"].items():
+        d = (temporal.get("delta_ap_vs_weighted") or {}).get(name)
+        dt_ = "reference" if name == "weighted_score" else (
+            f"{d['mean']:+.3f} [{d['ci_low']:+.3f}, {d['ci_high']:+.3f}]" if d else "n/a")
+        lines.append(f"| {name} | {num(m.get('average_precision'))} | {num(m.get('roc_auc'))} | "
+                     f"{num(m.get('precision_at_100'), 2)} | {dt_} |")
+    rate = te.get("positive_rate")
+    lines += ["", (f"Chance AP on the test snapshot is its positive rate, {rate:.3%}. " if rate else "")
+              + "`epss_today_LEAKY` is the same test set ranked by today's EPSS. "
+              + leak_summary(temporal["test_metrics"])
+              + " Full report: `ml/artifacts/temporal/kev_temporal_report.md`.", ""]
+    return lines
+
+
+def section_ranking(ranking: dict[str, Any] | None, ml: dict[str, Any] | None, anon: Anonymiser,
+                    temporal: dict[str, Any] | None = None) -> list[str]:
     lines = ["### 2.3 Ranking quality (label: CISA KEV)", ""]
     if ml and ml.get("test_metrics"):
         sel = ml.get("selected_model")
@@ -174,7 +224,7 @@ def section_ranking(ranking: dict[str, Any] | None, ml: dict[str, Any] | None, a
                          f"{num(m.get('precision_at_100'), 2)} |")
         lines.append("")
     if not ranking:
-        return lines + _missing("ranking_quality")
+        return lines + _missing("ranking_quality") + section_temporal(temporal)
     from .ranking_quality import LABELS, _verdict
 
     lines += _verdict(ranking) + [""]
@@ -199,7 +249,7 @@ def section_ranking(ranking: dict[str, Any] | None, ml: dict[str, Any] | None, a
                          f"{num(m.get('precision_at_100'))} | {num(m.get('recall_at_top_10pct'))} |")
         lines.append("")
     lines += ["Full tables, per-scan numbers and bootstrap intervals: `eval/results/ranking_quality.md`.", ""]
-    return lines
+    return lines + section_temporal(temporal)
 
 
 def section_llm(llm: dict[str, Any] | None) -> list[str]:
@@ -306,12 +356,15 @@ def section_limitations(scans: list[dict[str, Any]], anon: Anonymiser) -> list[s
         "services Shodan has not seen are invisible.",
         "- IPv4 A records only. IPv6 hosts and short-lived cloud addresses are not covered by the current pipeline "
         "or are often missing from InternetDB.",
-        "- InternetDB returns ports, CPEs and CVE IDs but no service banners, so a CVE cannot be tied to a specific "
-        "port; the dashboard attaches it to the CPE its NVD description names, or to \"unattributed software\".",
+        "- InternetDB returns ports, CPEs and CVE IDs but no service banners, so a CVE is tied to a service only by "
+        "inference: to the CPE its NVD description names, and that product to its usual open port. Where neither "
+        "works, the host's most exposed port is used for the exposure score and the dashboard shows the CVE under "
+        "\"unattributed software\".",
         "- KEV is a conservative label: a CVE that is exploited but not (yet) catalogued counts as a negative, so "
         "the ranking metrics are lower bounds.",
         "- The classifier sees only CVSS and EPSS. EPSS already incorporates exploitation evidence, which is why "
-        "most of the ranking signal comes from EPSS.",
+        "most of the ranking signal comes from EPSS. EPSS also uses KEV membership as an input, so random-split "
+        "results against KEV are optimistic; the out-of-time check in 2.3 avoids this.",
         "- The LLM guard checks entities (CVE IDs, IPs, hostnames), not every sentence: a wrong qualitative claim "
         "about a real CVE would pass the check.",
         "",
@@ -321,7 +374,7 @@ def section_limitations(scans: list[dict[str, Any]], anon: Anonymiser) -> list[s
 
 # --------------------------------------------------------------------------- main
 def build_report(results_dir: Path, scans_dir: Path, *, anonymise: bool = True,
-                 ml_metrics: Path = METRICS_PATH) -> str:
+                 ml_metrics: Path = METRICS_PATH, temporal_metrics: Path = TEMPORAL_METRICS) -> str:
     scans = load_scans([scans_dir]) if scans_dir.exists() else []
     anon = Anonymiser(enabled=anonymise).prime(s.get("domain", "") for s in scans)
     runtime = _load(results_dir / "runtime.json")
@@ -330,6 +383,7 @@ def build_report(results_dir: Path, scans_dir: Path, *, anonymise: bool = True,
     ranking = _load(results_dir / "ranking_quality.json")
     llm = _load(results_dir / "llm_hallucination.json")
     ml = _load(ml_metrics)
+    temporal = _load(temporal_metrics)
 
     stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     lines = [
@@ -349,7 +403,7 @@ def build_report(results_dir: Path, scans_dir: Path, *, anonymise: bool = True,
     lines += ["## 2. Accuracy", ""]
     lines += section_recall(recall, anon)
     lines += section_precision(prec)
-    lines += section_ranking(ranking, ml, anon)
+    lines += section_ranking(ranking, ml, anon, temporal)
     lines += section_llm(llm)
     lines += section_speed(runtime, anon)
     lines += section_limitations(scans, anon)

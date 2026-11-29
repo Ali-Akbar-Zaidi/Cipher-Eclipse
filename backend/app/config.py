@@ -3,7 +3,32 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def load_dotenv(path: Path = Path(__file__).resolve().parents[1] / ".env") -> None:
+    """
+    Read backend/.env for runs outside Docker (uvicorn, the eval scripts). Docker compose
+    already passes the same file as env_file, and real environment variables always win.
+    Skipped under pytest, so a developer's key is never used by the offline tests.
+    """
+    if "pytest" in sys.modules or os.environ.get("CIPHER_NO_DOTENV") or not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip().removeprefix("export ").strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+load_dotenv()
 
 
 def _int(name: str, default: int) -> int:
@@ -20,6 +45,35 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+# LLM providers. "anthropic" uses the Anthropic SDK; the others speak the OpenAI-compatible
+# chat-completions API (several have free tiers). Each entry: (base URL, default model).
+LLM_PROVIDERS: dict[str, tuple[str, str]] = {
+    "anthropic": ("", "claude-opus-5-5"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash"),
+    "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
+    "openrouter": ("https://openrouter.ai/api/v1", ""),
+    "openai": ("https://api.openai.com/v1", ""),
+}
+
+
+# Tried in order when the main model is overloaded, out of quota or too slow (free tiers).
+LLM_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "gemini": ("gemini-3.5-flash-lite", "gemini-flash-lite-latest"),
+}
+
+
+def _fallbacks() -> tuple[str, ...]:
+    raw = os.environ.get("LLM_FALLBACK_MODELS")
+    if raw is not None:
+        return tuple(m.strip() for m in raw.split(",") if m.strip())
+    return LLM_FALLBACKS.get(_provider(), ())
+
+
+def _provider() -> str:
+    name = (os.environ.get("LLM_PROVIDER") or "anthropic").strip().lower()
+    return name if name in LLM_PROVIDERS or os.environ.get("LLM_BASE_URL") else "anthropic"
+
+
 @dataclass(frozen=True)
 class Settings:
     vulndb_path: str = field(default_factory=lambda: os.environ.get("VULNDB_PATH", "/app/data/vulnerabilities.db"))
@@ -34,7 +88,12 @@ class Settings:
     # LLM (executive summary). Empty key -> deterministic template summary.
     llm_api_key: str = field(
         default_factory=lambda: os.environ.get("LLM_API_KEY") or os.environ.get("ANTHROPIC_API_KEY", ""))
-    llm_model: str = field(default_factory=lambda: os.environ.get("LLM_MODEL") or "claude-opus-5-5")
+    llm_provider: str = field(default_factory=_provider)
+    llm_model: str = field(default_factory=lambda: os.environ.get("LLM_MODEL")
+                           or LLM_PROVIDERS.get(_provider(), ("", ""))[1])
+    llm_fallback_models: tuple[str, ...] = field(default_factory=_fallbacks)
+    llm_base_url: str = field(default_factory=lambda: (os.environ.get("LLM_BASE_URL")
+                              or LLM_PROVIDERS.get(_provider(), ("", ""))[0]).rstrip("/"))
     llm_effort: str = field(default_factory=lambda: os.environ.get("LLM_EFFORT", "medium"))
     llm_timeout_seconds: float = field(default_factory=lambda: _float("LLM_TIMEOUT_SECONDS", 120.0))
     # Proposal, scope: "up to 500 subdomains per target (a configurable cap)". Values are

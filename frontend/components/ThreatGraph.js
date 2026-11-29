@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -34,7 +34,7 @@ function EntityNode({ data, selected }) {
         color: s.text,
         borderStyle: data.kind === "cdn" ? "dashed" : "solid",
         boxShadow: selected
-          ? `0 0 0 2px #f5a524, 0 0 18px ${s.border}66`
+          ? `0 0 0 2px #f4f4f5, 0 0 22px ${s.border}88`
           : critical
             ? `0 0 12px ${s.border}40`
             : "none",
@@ -61,6 +61,9 @@ function EntityNode({ data, selected }) {
 
 const nodeTypes = { entity: EntityNode };
 
+// Never zoom in past 100% to fit: a two-node graph would otherwise fill the panel and clip.
+const FIT = { padding: 0.08, maxZoom: 1 };
+
 function minimapColor(n) {
   return styleFor(n.data).border;
 }
@@ -77,14 +80,19 @@ function Graph({ scan, selectedId, onSelect, options }) {
           ...e,
           animated: Boolean(active),
           style: {
-            stroke: active ? "#f5a524" : e.data?.hot ? "#b91c1c" : "#3a4052",
+            stroke: active ? "#e8e9ee" : e.data?.hot ? "#b91c1c" : "#3a4052",
             strokeWidth: active ? 2 : e.data?.hot ? 1.4 : 1,
           },
         };
       }),
     [edges, selectedId],
   );
-  const styledNodes = useMemo(() => nodes.map((n) => ({ ...n, selected: n.id === selectedId })), [nodes, selectedId]);
+  // The nodes are controlled (no onNodesChange), so React Flow never writes their measured size back;
+  // initialWidth/initialHeight give the minimap the size it needs to draw them.
+  const styledNodes = useMemo(
+    () => nodes.map((n) => ({ ...n, initialWidth: NODE_W, initialHeight: NODE_H, selected: n.id === selectedId })),
+    [nodes, selectedId],
+  );
 
   useEffect(() => {
     const n = nodes.find((x) => x.id === selectedId);
@@ -92,11 +100,34 @@ function Graph({ scan, selectedId, onSelect, options }) {
   }, [selectedId, nodes, setCenter]);
 
   useEffect(() => {
-    const t = setTimeout(() => fitView({ padding: 0.08, duration: 300 }), 30);
+    const t = setTimeout(() => fitView({ ...FIT, duration: 300 }), 30);
     return () => clearTimeout(t);
   }, [nodes, fitView]);
 
+  // The canvas keeps its zoom when its box changes size (window resize, printing to PDF),
+  // which leaves the graph cut off; fit it again whenever that happens.
+  const boxRef = useRef(null);
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    let t;
+    const refit = () => {
+      clearTimeout(t);
+      t = setTimeout(() => fitView(FIT), 60);
+    };
+    const ro = new ResizeObserver(refit);
+    ro.observe(el);
+    const print = () => fitView(FIT);
+    window.addEventListener("beforeprint", print);
+    return () => {
+      clearTimeout(t);
+      ro.disconnect();
+      window.removeEventListener("beforeprint", print);
+    };
+  }, [fitView]);
+
   return (
+    <div ref={boxRef} className="absolute inset-0">
     <ReactFlow
       nodes={styledNodes}
       edges={styledEdges}
@@ -104,7 +135,7 @@ function Graph({ scan, selectedId, onSelect, options }) {
       onNodeClick={(_, n) => onSelect(n.id)}
       onPaneClick={() => onSelect(null)}
       nodesConnectable={false}
-      nodesDraggable
+      nodesDraggable={false}
       minZoom={0.05}
       maxZoom={2}
       // Plain wheel scrolls the page; Ctrl/Cmd + wheel (or pinch) zooms the graph.
@@ -112,6 +143,7 @@ function Graph({ scan, selectedId, onSelect, options }) {
       preventScrolling={false}
       zoomActivationKeyCode={["Control", "Meta"]}
       fitView
+      fitViewOptions={FIT}
       proOptions={{ hideAttribution: true }}
       colorMode="dark"
     >
@@ -119,6 +151,7 @@ function Graph({ scan, selectedId, onSelect, options }) {
       <Controls showInteractive={false} />
       <MiniMap pannable zoomable nodeColor={minimapColor} maskColor="rgba(8,10,14,0.75)" style={{ background: "#0d1016" }} />
     </ReactFlow>
+    </div>
   );
 }
 

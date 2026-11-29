@@ -172,6 +172,34 @@ CDN_HOSTNAME_SUFFIXES: tuple[tuple[str, str], ...] = (
 )
 
 
+# Sites published as a subdomain of a shared hosting platform (myname.netlify.app,
+# user.github.io, ...) resolve to the platform's own edge addresses, shared with
+# thousands of other sites. Their ports and software belong to the platform, so
+# the scan treats them like CDN edges ("origin hidden") instead of reporting them
+# as the target's. Custom domains pointed at these platforms are not caught here;
+# the IP-range and Shodan passes above handle the ones that publish their ranges.
+SHARED_PLATFORM_SUFFIXES: tuple[tuple[str, str], ...] = (
+    ("netlify.app", "Netlify"), ("netlify.com", "Netlify"), ("vercel.app", "Vercel"), ("now.sh", "Vercel"),
+    ("github.io", "GitHub Pages"), ("gitlab.io", "GitLab Pages"), ("pages.dev", "Cloudflare Pages"),
+    ("workers.dev", "Cloudflare Workers"), ("herokuapp.com", "Heroku"), ("web.app", "Firebase Hosting"),
+    ("firebaseapp.com", "Firebase Hosting"), ("appspot.com", "Google App Engine"),
+    ("azurewebsites.net", "Azure App Service"), ("azurestaticapps.net", "Azure Static Web Apps"),
+    ("onrender.com", "Render"), ("fly.dev", "Fly.io"), ("railway.app", "Railway"), ("surge.sh", "Surge"),
+    ("glitch.me", "Glitch"), ("repl.co", "Replit"), ("replit.app", "Replit"), ("blogspot.com", "Blogger"),
+    ("wordpress.com", "WordPress.com"), ("wixsite.com", "Wix"), ("myshopify.com", "Shopify"),
+    ("webflow.io", "Webflow"), ("framer.website", "Framer"), ("squarespace.com", "Squarespace"),
+)
+
+
+def shared_platform(domain: str) -> str | None:
+    """Platform name when `domain` is a site hosted under a shared platform's own domain, else None."""
+    d = domain.lower().rstrip(".")
+    for suffix, platform in SHARED_PLATFORM_SUFFIXES:
+        if d.endswith("." + suffix):  # the platform's own apex (netlify.app) is not a tenant site
+            return platform
+    return None
+
+
 def cdn_from_internetdb(record: dict | None) -> str | None:
     """
     Provider name if an InternetDB record describes a CDN edge, else None.

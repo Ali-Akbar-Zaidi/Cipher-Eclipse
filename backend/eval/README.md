@@ -12,6 +12,7 @@ speed and limitations.
 | Subdomain recall vs subfinder + Amass | `eval.subdomain_recall` | `subdomain_recall.{json,csv,md}` |
 | CVE mapping precision | `eval.cve_precision` | `cve_precision.{json,md}` |
 | Ranking quality (label: KEV) | `eval.ranking_quality` | `ranking_quality.{json,md}` |
+| Ranking quality, out of time (no EPSS→KEV leak) | `ml.temporal` | `ml/artifacts/temporal/kev_temporal_{metrics.json,report.md}` |
 | LLM hallucination rate | `eval.llm_hallucination` | `llm_hallucination.{json,md}`, `llm_runs.jsonl` |
 | **All of the above** | `eval.report` | `evaluation_report.md` |
 
@@ -22,6 +23,11 @@ that permit OSINT research. Every script is passive. `eval/scans/` and
 the reports show those organisations as "Target A", "Target B", ...
 
 ## Full run, in order
+
+No machine of your own? `backend/notebooks/live_evaluation.ipynb` runs all of this on a free
+Colab CPU: it builds the cache, scans the targets, measures the LLM hallucination rate
+(free Gemini key via Colab Secrets), installs subfinder and Amass for subdomain recall, hands
+you the CVE-precision sheet to label, and downloads the results.
 
 ```bash
 cd backend
@@ -43,6 +49,8 @@ python -m eval.cve_precision score --labels eval/labels.csv
 
 # 4. ranking quality vs KEV (offline, uses the local cache)
 python -m eval.ranking_quality --scans eval/scans/ --population
+#    and the leakage-free out-of-time check (downloads two historical EPSS files; CPU only)
+python -m ml.temporal --download --train-date 2024-05-15 --test-date 2025-05-15 --horizon-days 365 --export
 
 # 5. LLM hallucination rate
 python -m eval.llm_hallucination collect                       # runs stored in the scans
@@ -95,6 +103,24 @@ distro-packaged vs upstream builds. Per the proposal, run it on the public test
 hosts (scanme.nmap.org, testphp.vulnweb.com, ...) and on a manually checked
 sample. Flagged rows are the ones the dashboard shows as "backport suspect".
 
+### CVE precision run of 2026-11-29
+
+nmap.org's host (50.116.1.184) reports CentOS 7 with Apache httpd 2.4.6 and OpenSSH 7.4, and
+InternetDB listed 181 CVEs on it. A random sample of 40 (seed 42) was labelled from Red Hat's
+security data (`access.redhat.com/hydra/rest/securitydata/cve/<CVE>.json`), using the
+"Red Hat Enterprise Linux 7" entry for the httpd / openssh package, with one fixed rule:
+
+| Red Hat Enterprise Linux 7 entry | Label |
+|---|---|
+| Fixed by an advisory released before CentOS 7's end of life (2024-06-30) | FP, `backport` (CentOS 7 shipped the same fix; the version string did not change) |
+| Not affected | FP, `not_applicable` |
+| Affected, Fix deferred, Will not fix, Out of support scope, or fixed only for paid Extended Life Support after 2024-06-30 | TP (no fix a CentOS 7 host could install) |
+| No Red Hat record | UNKNOWN |
+
+The reason for each row is in the `notes` column of `eval/labels.csv`. Result: precision 55.3%
+(21 TP, 17 FP, 2 unknown); 12 of the 17 false positives are back-ports. Older CVEs are mostly
+back-port false positives, while the recent ones are real, because CentOS 7 no longer gets fixes.
+
 ## 4. Ranking quality, label = CISA KEV (`ranking_quality.py`)
 
 Compares five orderings of the same CVEs:
@@ -133,6 +159,20 @@ before the first known-exploited one"). Top-k metrics are expected values over
 random tie-breaks, because CVSS has many ties and an arbitrary tie-break would
 favour one ranker by accident.
 
+### 4b. Out of time, without the EPSS→KEV leak (`ml/temporal.py`)
+
+EPSS v3 and later use CISA KEV membership as an input feature (Jacobs et al.,
+[arXiv:2302.14172](https://arxiv.org/abs/2302.14172)). Every ranker above that uses
+today's EPSS is therefore partly scored on the label it is trying to predict, and the
+numbers in section 4 are optimistic. `ml.temporal` answers the prospective question
+instead: with the EPSS file published on day T, excluding CVEs already in KEV on T,
+which ranking puts the CVEs that were added to KEV in the following year at the top?
+The classifier is fitted on the 2024-05-15 snapshot and tested once on 2025-05-15.
+`epss_today_LEAKY` ranks the same test CVEs by current EPSS, and its gap to
+`epss_only` is the size of the leak. `eval.report` adds these numbers to the ranking
+section when `ml/artifacts/temporal/kev_temporal_metrics.json` exists. On Kaggle or
+Colab, `backend/notebooks/kev_temporal_training.ipynb` runs this (and steps 0 and 4).
+
 ## 5. LLM hallucination rate (`llm_hallucination.py`)
 
 The validator extracts every CVE ID, IPv4 address and hostname from the LLM's
@@ -146,7 +186,9 @@ paired with a CVE Shodan never reported on it also counts. The script reports:
   independent re-check (design target: zero),
 * LLM latency per summary.
 
-`collect` reads the one run stored in each scan payload. `rerun --repeats N`
+`collect` reads the one run stored in each scan payload. When the scan used the
+corrective retry, it scores the first attempt (`summary.llm_attempts[0]`), so the
+rate is the model's own, before the guard's feedback. `rerun --repeats N`
 asks the LLM again for each saved scan (only the LLM API is contacted), which
 gives a much better estimate because the model is not deterministic. Runs are
 appended to `llm_runs.jsonl`; `score` re-aggregates without new calls.

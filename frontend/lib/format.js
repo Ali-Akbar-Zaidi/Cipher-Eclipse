@@ -11,8 +11,19 @@ export const SEVERITY_STYLE = {
   NONE: { fill: "#1f2330", border: "#6b7280", text: "#d1d5db", badge: "bg-zinc-800 text-zinc-300 ring-zinc-500/50" },
 };
 
+// Chart colours. Severity uses the reference status steps (critical / serious / warning)
+// plus a blue for low; they always appear next to a text label, never as colour alone.
+export const SEVERITY_CHART = { CRITICAL: "#dc3c3d", HIGH: "#f18a59", MEDIUM: "#fbb315", LOW: "#4ea1e8", NONE: "#6b7280" };
+export const SEVERITY_LABEL = { CRITICAL: "Critical", HIGH: "High", MEDIUM: "Medium", LOW: "Low", NONE: "Unscored" };
+// Risk-score factors (validated categorical slots for the dark surface: blue, orange, aqua).
+export const FACTOR_CHART = [
+  ["cvss", "CVSS severity", "#338ced"],
+  ["epss", "EPSS likelihood", "#e76624"],
+  ["exposure", "Exposure", "#00a888"],
+];
+
 export const KIND_STYLE = {
-  domain: { fill: "#2a1d05", border: "#f5a524", text: "#fde7b0", tag: "Domain" },
+  domain: { fill: "#17181c", border: "#d9dce3", text: "#f4f4f5", tag: "Domain" },
   subdomain: { fill: "#161c2e", border: "#6d83f2", text: "#d5dcff", tag: "Subdomain" },
   ip: { fill: "#0f2525", border: "#2dd4bf", text: "#ccfbf1", tag: "IP" },
   cdn: { fill: "#1b1d24", border: "#52525b", text: "#a1a1aa", tag: "Origin hidden" },
@@ -51,6 +62,7 @@ export function parseCpe(cpe) {
   const [part, vendor = "", product = "", version = ""] = parts;
   const pretty = (s) => s.replace(/_/g, " ");
   return {
+    raw: cpe,
     part,
     vendor,
     product,

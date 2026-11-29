@@ -199,3 +199,58 @@ async def test_missing_baseline_raises(tmp_path: Path):
     args = sr.argparse.Namespace(baseline_dir=tmp_path, run_subfinder=False, run_amass=False)
     with pytest.raises(FileNotFoundError):
         await sr.collect_baseline("x.com", args)
+
+
+def test_load_findings_from_cipher_eclipse_scan_payload():
+    """A saved /api/scan payload lists CVEs per host under "cves" (not InternetDB's "vulns")."""
+    scan = {"hosts": [
+        {"ip": "45.33.49.119", "cpes": ["cpe:/a:apache:http_server:2.4.7", "cpe:/o:canonical:ubuntu_linux"],
+         "cves": ["CVE-2021-44790", "CVE-2014-0160"], "origin_hidden": False},
+        {"ip": "104.16.5.5", "cves": [], "origin_hidden": True},
+    ]}
+    findings = cp.load_findings(scan)
+    assert [(f.ip, f.cve_id) for f in findings] == [("45.33.49.119", "CVE-2014-0160"), ("45.33.49.119", "CVE-2021-44790")]
+    assert "cpe:/o:canonical:ubuntu_linux" in findings[0].evidence
+
+
+def test_consensus_recall_counts_names_two_tools_agree_on():
+    sources = {"subfinder": {"a.x.com", "b.x.com", "spam1.x.com", "spam2.x.com"},
+               "amass": {"a.x.com", "b.x.com", "c.x.com"}}
+    base = set().union(*sources.values())
+    r = sr.compute_recall("x.com", {"a.x.com", "z.x.com"}, base, sources=sources)
+    assert r.consensus_count == 2 and r.consensus_overlap == 1 and r.consensus_recall == 0.5
+    assert sr.compute_recall("x.com", {"a.x.com"}, base, sources={"amass": base}).consensus_recall is None
+    agg = sr.aggregate([r])
+    assert agg["macro_consensus_recall"] == 0.5 and agg["micro_consensus_recall"] == 0.5
+
+
+def test_resolution_rate_flags_likely_wildcard_and_drops_live_recall():
+    base = {f"n{i}.x.com" for i in range(100)}
+    r = sr.compute_recall("x.com", {"n1.x.com"}, base, ours_live={"n1.x.com"}, baseline_live=set(list(base)[:95]))
+    assert r.wildcard_dns is True and r.wildcard_method == "resolution_rate" and r.live_recall is None
+    small = sr.compute_recall("x.com", {"n1.x.com"}, {"n1.x.com", "n2.x.com"},
+                              ours_live={"n1.x.com"}, baseline_live={"n1.x.com", "n2.x.com"})
+    assert small.wildcard_dns is None and small.live_recall == 0.5
+
+
+class _FakeResolver:
+    def __init__(self, table, wildcard_ip=None):
+        self.table, self.wildcard_ip = table, wildcard_ip
+
+    async def resolve_many(self, names, **_):
+        from ingestion.dns_resolver import ResolutionResult
+        res = ResolutionResult()
+        for n in names:
+            ips = self.table.get(n) or ([self.wildcard_ip] if self.wildcard_ip else None)
+            if ips:
+                res.resolved[n] = ips
+        return res
+
+
+async def test_live_resolution_ignores_wildcard_answers():
+    resolver = _FakeResolver({"real.x.com": ["1.1.1.1"], "same.x.com": ["9.9.9.9"]}, wildcard_ip="9.9.9.9")
+    wild = await sr.wildcard_ips("x.com", resolver)
+    assert wild == {"9.9.9.9"}
+    live = await sr.resolve_live({"real.x.com", "same.x.com", "typo.x.com"}, resolver, wild)
+    assert live == {"real.x.com"}
+    assert await sr.wildcard_ips("x.com", _FakeResolver({})) == set()

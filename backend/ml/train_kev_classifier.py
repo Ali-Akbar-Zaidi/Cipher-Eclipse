@@ -212,6 +212,11 @@ def render_report(summary: dict[str, Any]) -> str:
         "",
         "`recall_at_top_k%`: share of all KEV CVEs in the test split that land in the top k% of the ranking.",
         "",
+        "**Read these numbers as optimistic.** EPSS v3 and later use CISA KEV membership as one of their "
+        "inputs (arXiv:2302.14172), so today's EPSS score of a CVE already in KEV partly encodes the label. "
+        "The leakage-free, out-of-time numbers are in `ml/artifacts/temporal/kev_temporal_report.md` "
+        "(`python -m ml.temporal`).",
+        "",
         "## Using the model",
         "",
         "```python",

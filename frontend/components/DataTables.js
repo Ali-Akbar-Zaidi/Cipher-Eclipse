@@ -10,7 +10,7 @@ function SortHeader({ label, k, sort, setSort, align = "left", title }) {
       <button
         type="button"
         onClick={() => setSort((s) => ({ key: k, dir: s.key === k && s.dir === "desc" ? "asc" : "desc" }))}
-        className={`inline-flex items-center gap-1 hover:text-zinc-100 ${active ? "text-amber-300" : ""}`}
+        className={`inline-flex items-center gap-1 hover:text-zinc-100 ${active ? "text-red-300" : ""}`}
         aria-sort={active ? (sort.dir === "desc" ? "descending" : "ascending") : "none"}
       >
         {label}
@@ -86,10 +86,10 @@ function VulnTable({ scan, query, onSelect, selectedId }) {
             <tr
               key={v.cve_id}
               onClick={() => onSelect(id)}
-              className={`cursor-pointer border-b border-[var(--line)]/60 hover:bg-white/[0.03] ${selectedId === id ? "bg-amber-400/[0.07]" : ""}`}
+              className={`cursor-pointer border-b border-[var(--line)]/60 hover:bg-white/[0.03] ${selectedId === id ? "bg-white/[0.06]" : ""}`}
             >
               <td className="px-3 py-2 font-mono text-[13px] text-zinc-100">
-                <a href={`https://nvd.nist.gov/vuln/detail/${v.cve_id}`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="hover:text-amber-300 hover:underline">
+                <a href={`https://nvd.nist.gov/vuln/detail/${v.cve_id}`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="hover:text-red-300 hover:underline">
                   {v.cve_id}
                 </a>
               </td>
@@ -165,7 +165,7 @@ function AssetTable({ scan, query, onSelect, selectedId }) {
         {rows.map((r) => {
           const id = `i:${r.ip}`;
           return (
-            <tr key={r.key} onClick={() => onSelect(id)} className={`cursor-pointer border-b border-[var(--line)]/60 hover:bg-white/[0.03] ${selectedId === id ? "bg-amber-400/[0.07]" : ""}`}>
+            <tr key={r.key} onClick={() => onSelect(id)} className={`cursor-pointer border-b border-[var(--line)]/60 hover:bg-white/[0.03] ${selectedId === id ? "bg-white/[0.06]" : ""}`}>
               <td className="px-3 py-2 font-mono text-[13px] text-zinc-100">{r.subdomain}</td>
               <td className="px-3 py-2 font-mono text-[13px]">{r.ip}</td>
               <td className="px-3 py-2 text-xs">

@@ -108,7 +108,11 @@ def collect_from_scan(scan: dict[str, Any]) -> dict[str, Any] | None:
     """The LLM run stored in one scan payload, or None if the LLM was not used."""
     summary = scan.get("summary") or {}
     generator = summary.get("generator")
-    if generator == "llm":
+    if summary.get("llm_attempts"):
+        # A corrective retry happened: score the model's FIRST answer, i.e. the raw
+        # hallucination rate before the guard's feedback.
+        report = summary["llm_attempts"][0]
+    elif generator == "llm":
         report = summary.get("validation")
     else:
         report = summary.get("llm_validation")  # set only when the LLM answered but was rejected

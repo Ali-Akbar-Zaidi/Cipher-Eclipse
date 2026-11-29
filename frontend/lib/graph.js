@@ -51,7 +51,7 @@ export function buildGraph(scan, { cvesPerService = 8, minRisk = 0 } = {}) {
   };
 
   const rootId = `d:${scan.domain}`;
-  addNode(rootId, "domain", { label: scan.domain, sub: `${scan.stats?.subdomains ?? 0} subdomains`, ref: scan.domain });
+  addNode(rootId, "domain", { label: scan.domain, sub: `${scan.stats?.subdomains ?? 0} ${(scan.stats?.subdomains ?? 0) === 1 ? "subdomain" : "subdomains"}`, ref: scan.domain });
 
   const hostByIp = new Map((scan.hosts || []).map((h) => [h.ip, h]));
 
@@ -89,9 +89,15 @@ export function buildGraph(scan, { cvesPerService = 8, minRisk = 0 } = {}) {
     for (const cveId of host.cves || []) {
       const v = vulnById.get(cveId) || { cve_id: cveId };
       if ((v.risk_score ?? 0) < minRisk) continue;
-      const match =
-        cpes.find((c) => productMatches(c, v.description, false)) ||
-        cpes.find((c) => productMatches(c, v.description, vendorCount.get(c.vendor) === 1));
+      // Prefer the backend's attribution (pipeline/attribution.py), which also drives the
+      // service-exposure part of the risk score; fall back to matching here for older scan files.
+      const backend = (v.services || []).find((a) => a.ip === host.ip);
+      const match = backend
+        ? backend.cpe
+          ? cpes.find((c) => c.raw === backend.cpe)
+          : undefined
+        : cpes.find((c) => productMatches(c, v.description, false)) ||
+          cpes.find((c) => productMatches(c, v.description, vendorCount.get(c.vendor) === 1));
       (match ? buckets.get(match) : unattributed).push(v);
     }
 

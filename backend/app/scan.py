@@ -26,7 +26,7 @@ from typing import Any
 import aiohttp
 
 from ingestion import run_ingestion
-from pipeline.cdn_filter import cdn_from_internetdb
+from pipeline.cdn_filter import cdn_from_internetdb, shared_platform
 from pipeline.risk_scoring import risk_mode
 from vulndb import VulnDB, VulnDBNotReady
 
@@ -45,7 +45,8 @@ logger = logging.getLogger("cipher.scan")
 KEV_LIKELY_THRESHOLD = 0.10
 
 RANKING_DESCRIPTION = {
-    "weighted": "risk_score = weighted score: 100 x (0.32 CVSS/10 + 0.48 EPSS + 0.20 exposure). "
+    "weighted": "risk_score = weighted score: 100 x (0.32 CVSS/10 + 0.48 EPSS + 0.20 exposure), where "
+                "exposure is that of the service the CVE was attributed to (its product's port), else the host's. "
                 "The KEV classifier is reported alongside (kev_probability, combined_score) but does not "
                 "change the order.",
     "combined": "risk_score = 0.5 x weighted score + 0.5 x 100 x min(1, p_KEV / 0.5).",
@@ -85,6 +86,16 @@ async def run_scan(
 
     # 2. CDN filter ----------------------------------------------------------
     scannable, hidden = await filter_cdn(unique_ips)
+    platform = shared_platform(domain)
+    platform_ips: set[str] = set()
+    if platform and scannable:
+        platform_ips = set(scannable)
+        hidden.update({ip: platform for ip in scannable})
+        scannable = []
+        warnings.append(
+            f"{domain} is a site on {platform}'s shared hosting. Its IP addresses belong to {platform} and serve "
+            "many other sites, so their ports, software and CVEs say nothing about this site and were not "
+            "assessed (shown as origin hidden). Scan a custom domain you control for a meaningful result.")
     t = lap("cdn_filter", t)
 
     # 3. Shodan InternetDB ---------------------------------------------------
@@ -122,7 +133,8 @@ async def run_scan(
             "subdomains": sorted(ip_subs.get(ip, ())),
             "origin_hidden": ip in hidden,
             "cdn": hidden.get(ip),
-            "cdn_detection": ("internetdb" if ip in late_cdn else "ip-range") if ip in hidden else None,
+            "cdn_detection": (("platform-domain" if ip in platform_ips else "internetdb" if ip in late_cdn
+                               else "ip-range") if ip in hidden else None),
             "internetdb": rec is not None,
             "ports": sorted({int(p) for p in (rec or {}).get("ports") or []}),
             "hostnames": sorted({h.lower() for h in (rec or {}).get("hostnames") or []}),

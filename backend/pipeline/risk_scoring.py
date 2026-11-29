@@ -17,11 +17,18 @@ Output: the same dicts, each gaining
     risk_factors      the parts that add up to risk_score, for the dashboard
 
 Formulas
-    exposure        = 1.0  host exposes remote-admin / database / file-sharing /
-                           cleartext ports (SSH, RDP, SMB, MySQL, Redis, ...)
-                      0.7  only web ports
-                      0.5  nothing notable (or ports unknown)
-                      (+0.1, capped at 1.0, if InternetDB tags the product end-of-life)
+    exposure        = exposure of the SERVICE the CVE belongs to (proposal:
+                      "service exposure"). pipeline.attribution links the CVE
+                      to a CPE named in its NVD description and that CPE to
+                      the open port it listens on; the port then scores
+                           1.0  remote-admin / database / file-sharing / cleartext
+                                (SSH, RDP, SMB, MySQL, Redis, ...)
+                           0.7  web
+                           0.5  anything else
+                      Unattributed CVEs fall back to the host's most exposed
+                      open port (conservative). +0.1, capped at 1.0, if
+                      InternetDB tags the product or OS end-of-life. The
+                      highest value over the CVE's hosts is used.
     weighted_score  = 100 x (0.32 x CVSS/10 + 0.48 x EPSS + 0.20 x exposure)
     model_score     = 100 x min(1, p_KEV / 0.5)
     combined_score  = 0.5 x weighted_score + 0.5 x model_score
@@ -49,6 +56,8 @@ from typing import Any
 import numpy as np
 
 from ml.features import FEATURES, MODEL_PATH, to_matrix
+
+from .attribution import attribute
 
 logger = logging.getLogger("pipeline.risk")
 
@@ -91,19 +100,35 @@ def load_model(path: str | None = None):
     return model
 
 
+def port_exposure(ports: set[int] | list[int]) -> float:
+    ports = set(ports)
+    if ports & HIGH_EXPOSURE_PORTS:
+        return 1.0
+    if ports & WEB_PORTS:
+        return 0.7
+    return 0.5
+
+
+def _eol(host: dict[str, Any]) -> bool:
+    tags = host.get("tags") or []
+    return "eol-product" in tags or "eol-os" in tags
+
+
 def host_exposure(host: dict[str, Any] | None) -> float:
+    """Exposure of a host's most exposed open port (used when a CVE cannot be attributed)."""
     if not host:
         return 0.5
-    ports = set(host.get("ports") or [])
-    if ports & HIGH_EXPOSURE_PORTS:
-        level = 1.0
-    elif ports & WEB_PORTS:
-        level = 0.7
-    else:
-        level = 0.5
-    if "eol-product" in (host.get("tags") or []) or "eol-os" in (host.get("tags") or []):
-        level = min(1.0, level + 0.1)
-    return level
+    level = port_exposure(host.get("ports") or [])
+    return min(1.0, level + 0.1) if _eol(host) else level
+
+
+def service_exposure(vuln: dict[str, Any], ip: str, host: dict[str, Any] | None) -> tuple[float, dict[str, Any]]:
+    """Exposure of the service a CVE sits on, on one host, plus the attribution behind it."""
+    attr = attribute(ip, host, vuln.get("description"))
+    if not host:
+        return 0.5, attr.as_dict()
+    level = port_exposure([attr.port]) if attr.port is not None else port_exposure(host.get("ports") or [])
+    return (min(1.0, level + 0.1) if _eol(host) else level), attr.as_dict()
 
 
 def predict_kev(vulns: list[dict[str, Any]], model=None) -> np.ndarray | None:
@@ -130,7 +155,9 @@ def score_vulnerabilities(vulns: list[dict[str, Any]], hosts: dict[str, dict[str
     for i, v in enumerate(vulns):
         cvss = _clip01((v.get("cvss_score") or 0) / 10.0)
         epss = _clip01(v.get("epss_score"))
-        exposure = max((host_exposure(hosts.get(ip)) for ip in v.get("hosts") or []), default=0.5)
+        per_host = [service_exposure(v, ip, hosts.get(ip)) for ip in v.get("hosts") or []]
+        exposure = max((e for e, _ in per_host), default=0.5)
+        v["services"] = [a for _, a in per_host]
 
         parts = {
             "cvss": round(100 * W_CVSS * cvss, 2),

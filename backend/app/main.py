@@ -100,6 +100,7 @@ async def health() -> dict:
         "vulndb_path": str(db.path),
         "model_ready": MODEL_PATH.exists(),
         "llm_configured": bool(settings.llm_api_key),
+        "llm_provider": settings.llm_provider,
         "llm_model": settings.llm_model,
         "pipeline": PIPELINE_SOURCES,
         "risk_mode": risk_mode(settings.risk_mode),

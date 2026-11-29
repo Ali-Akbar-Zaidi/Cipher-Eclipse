@@ -397,6 +397,10 @@ def render_markdown(result: dict[str, Any], anon: Anonymiser) -> str:
         if deltas:
             lines += ["", "ΔAP vs weighted score (bootstrap 95% CI): " + "; ".join(
                 f"{LABELS[n]} [{d[0]:+.3f}, {d[1]:+.3f}]" for n, d in deltas.items() if d)]
+        lines += ["", "**Read these numbers as optimistic.** EPSS v3 and later use CISA KEV membership as one "
+                  "of their inputs (arXiv:2302.14172), so today's EPSS score of a CVE already in KEV partly "
+                  "encodes the label. The leakage-free, out-of-time numbers are in "
+                  "`ml/artifacts/temporal/kev_temporal_report.md` (`python -m ml.temporal`)."]
         lines.append("")
     return "\n".join(lines)
 

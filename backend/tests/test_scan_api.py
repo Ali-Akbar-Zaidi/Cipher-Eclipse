@@ -184,3 +184,79 @@ def test_default_ranking_is_weighted(client):
     body = client.post("/api/scan", json={"domain": "example.com", "use_llm": False}).json()
     assert body["ranking"]["mode"] == "weighted"
     assert all(v["risk_score"] == v["weighted_score"] for v in body["vulnerabilities"])
+
+
+GOOD = {
+    "headline": "Log4Shell exposed on example.com.",
+    "overall_risk": "critical",
+    "executive_summary": "CVE-2021-44228 is on 93.184.216.34 (example.com).",
+    "key_findings": [{"title": "Log4Shell", "detail": "CVE-2021-44228 on 93.184.216.34", "severity": "critical",
+                      "cve_ids": ["CVE-2021-44228"], "hosts": ["example.com"], "ips": ["93.184.216.34"]}],
+    "recommendations": [{"action": "Patch log4j.", "priority": "immediate",
+                         "cve_ids": ["CVE-2021-44228"], "hosts": [], "ips": []}],
+    "limitations": [],
+}
+INVENTED = {**GOOD, "executive_summary": GOOD["executive_summary"] + " Also CVE-2023-9999 on 6.6.6.6."}
+
+
+def test_llm_corrective_retry_uses_the_grounded_second_answer(client, monkeypatch):
+    contexts = []
+
+    async def fake_llm(context):
+        contexts.append(context)
+        return (INVENTED if len(contexts) == 1 else GOOD), "claude-opus-5-5"
+
+    monkeypatch.setattr(summary_mod, "call_llm", fake_llm)
+    s = client.post("/api/scan", json={"domain": "example.com"}).json()["summary"]
+    assert len(contexts) == 2
+    assert "previous_attempt_feedback" not in contexts[0]
+    feedback = contexts[1]["previous_attempt_feedback"]
+    assert set(feedback["not_in_scan_data"]) == {"CVE-2023-9999", "6.6.6.6"}
+    assert s["generator"] == "llm" and s["validation"]["status"] == "accepted"
+    # the first, uncorrected answer is kept for the hallucination evaluation
+    assert [a["status"] for a in s["llm_attempts"]] == ["sanitized", "accepted"]
+
+    from eval.llm_hallucination import collect_from_scan
+    rec = collect_from_scan({"domain": "example.com", "summary": s})
+    assert rec is not None and rec["unknown"] == 2
+
+
+def test_llm_accepted_first_time_is_not_retried(client, monkeypatch):
+    calls = []
+
+    async def fake_llm(context):
+        calls.append(context)
+        return GOOD, "claude-opus-5-5"
+
+    monkeypatch.setattr(summary_mod, "call_llm", fake_llm)
+    s = client.post("/api/scan", json={"domain": "example.com"}).json()["summary"]
+    assert len(calls) == 1 and "llm_attempts" not in s
+
+
+def test_llm_retry_failure_keeps_first_answer(client, monkeypatch):
+    calls = []
+
+    async def fake_llm(context):
+        calls.append(context)
+        if len(calls) > 1:
+            raise summary_mod.LLMUnavailable("LLM rate limited")
+        return INVENTED, "claude-opus-5-5"
+
+    monkeypatch.setattr(summary_mod, "call_llm", fake_llm)
+    s = client.post("/api/scan", json={"domain": "example.com"}).json()["summary"]
+    assert len(calls) == 2
+    assert s["generator"] == "llm" and s["validation"]["status"] == "sanitized"
+    assert "6.6.6.6" not in s["executive_summary"]
+
+
+def test_better_prefers_usable_then_fewer_unknowns():
+    from app.llm.validator import ValidationResult
+
+    rejected = ValidationResult("rejected", None, 3, [{"type": "cve", "value": "x"}])
+    a = ValidationResult("sanitized", {"h": 1}, 3, [{"type": "cve", "value": "x"}])
+    b = ValidationResult("sanitized", {"h": 2}, 3, [{"type": "cve", "value": "y"}])
+    clean = ValidationResult("accepted", {"h": 3}, 3, [])
+    assert summary_mod._better(rejected, a) is a
+    assert summary_mod._better(a, rejected) is a
+    assert summary_mod._better(a, b) is a  # tie keeps the first
+    assert summary_mod._better(a, clean) is clean
