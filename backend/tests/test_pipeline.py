@@ -142,13 +142,47 @@ def test_scores_are_bounded_and_factors_add_up():
     hosts = {"1.1.1.1": {"ports": [3389]}, "2.2.2.2": {"ports": [443]}}
     vulns = [_vuln("CVE-A", 10.0, 1.0), _vuln("CVE-B", 4.0, 0.001, ["2.2.2.2"]),
              _vuln("CVE-C", None, None)]
-    out = risk_scoring.score_vulnerabilities(vulns, hosts, model=FakeModel())
+    out = risk_scoring.score_vulnerabilities(vulns, hosts, model=FakeModel(), mode="combined")
     for v in out:
         assert 0 <= v["risk_score"] <= 100 and 0 <= v["weighted_score"] <= 100
         f = v["risk_factors"]
         assert v["risk_score"] == pytest.approx(f["cvss"] + f["epss"] + f["exposure"] + f["model"], abs=0.1)
+        assert v["risk_score"] == v["combined_score"]
     assert out[0]["risk_score"] == pytest.approx(100.0)
     assert out[0]["risk_score"] > out[1]["risk_score"] > 0
+
+
+def test_default_ranking_is_the_weighted_score(monkeypatch):
+    """Proposal, objective 3: the transparent weighted score is the main method."""
+    monkeypatch.delenv("RISK_MODE", raising=False)
+    hosts = {"1.1.1.1": {"ports": [3389]}}
+    v = risk_scoring.score_vulnerabilities([_vuln("CVE-A", 7.5, 0.3)], hosts, model=FakeModel())[0]
+    assert v["risk_mode"] == "weighted" and v["risk_score"] == v["weighted_score"]
+    f = v["risk_factors"]
+    assert f["model"] is None
+    assert v["risk_score"] == pytest.approx(f["cvss"] + f["epss"] + f["exposure"], abs=0.1)
+    # the classifier is still computed and reported next to it
+    assert v["kev_probability"] == pytest.approx(0.3) and v["combined_score"] is not None
+
+
+def test_risk_mode_from_environment(monkeypatch):
+    monkeypatch.setenv("RISK_MODE", "combined")
+    v = risk_scoring.score_vulnerabilities([_vuln("CVE-A", 7.5, 0.3)], {}, model=FakeModel())[0]
+    assert v["risk_mode"] == "combined" and v["risk_score"] == v["combined_score"]
+    monkeypatch.setenv("RISK_MODE", "nonsense")
+    assert risk_scoring.risk_mode() == "weighted"
+
+
+@pytest.mark.parametrize("record,provider", [
+    ({"hostnames": ["a23-1-2-3.deploy.static.akamaitechnologies.com"], "tags": []}, "akamai"),
+    ({"hostnames": ["x.azurefd.net."], "tags": []}, "azure-front-door"),
+    ({"hostnames": [], "tags": ["cdn"]}, "cdn (Shodan tag)"),
+    ({"hostnames": ["mail.example.com"], "tags": ["cloud"]}, None),
+    ({"hostnames": ["notakamai.net"], "tags": []}, None),   # suffix must match a whole label
+    (None, None),
+])
+def test_cdn_from_internetdb(record, provider):
+    assert cdn_filter.cdn_from_internetdb(record) == provider
 
 
 def test_more_exposed_host_ranks_higher():

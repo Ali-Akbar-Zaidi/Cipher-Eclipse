@@ -30,8 +30,9 @@ backend/
   app/                      FastAPI routing + scan orchestration (see api-and-frontend.md)
   ingestion/                crt.sh fetch + cleaning, aiodns resolution, pipeline, CLI
   vulndb/                   build_db.py (offline builder), query.py (read-only lookups)
-  eval/                     subdomain_recall.py, cve_precision.py, README
-  tests/                    50 offline tests (no network needed)
+  eval/                     run_scans, subdomain_recall, cve_precision, ranking_quality,
+                            llm_hallucination, report (objective 6), README
+  tests/                    135 offline tests (no network needed)
 frontend/
   Dockerfile                Next.js standalone multi-stage build
   app/, components/, lib/   Next.js dashboard (see api-and-frontend.md)
@@ -124,14 +125,20 @@ score. Read it only through `VulnDB().kev_labels([...])` in training/evaluation 
 
 ## 4. Evaluation
 
-See [backend/eval/README.md](../backend/eval/README.md). In short:
+Every metric in the proposal's planned evaluation has a script; `eval.report` turns
+the results into one accuracy / speed / limitations report. See
+[backend/eval/README.md](../backend/eval/README.md). In short:
 
 ```bash
+python -m eval.run_scans --targets-file eval/targets.txt --repeats 3   # payloads + run time per domain
 # baseline = subfinder ∪ Amass (passive), as in the proposal
 python -m eval.subdomain_recall --targets-file eval/targets.txt --baseline-dir baselines/ \
     --run-subfinder --run-amass --resolve-baseline
-python -m eval.cve_precision template --scan scan.json --out eval/labels.csv   # then hand-label
+python -m eval.cve_precision template --scan eval/scans/vulnweb.com.json --out eval/labels.csv  # hand-label
 python -m eval.cve_precision score --labels eval/labels.csv
+python -m eval.ranking_quality --scans eval/scans/ --population        # KEV as label, held-out model
+python -m eval.llm_hallucination collect                               # (rerun --repeats 5 with a key)
+python -m eval.report                                                  # -> eval/results/evaluation_report.md
 ```
 
 ## Tests

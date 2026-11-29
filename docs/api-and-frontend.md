@@ -57,14 +57,21 @@ npm run dev                                         # http://localhost:3000
 | GET | `/api/ingest?domain=` | Ingestion stage only (debugging) |
 | GET | `/api/cve/{id}` | One CVE from the local cache |
 
-Errors: `422` invalid domain, `502` crt.sh / upstream down, `503` scanner busy,
+Errors: `422` invalid domain, `403` domain not in the authorised-target list (when
+`SCAN_ALLOWLIST_FILE` is set; docker-compose points it at `backend/eval/targets.txt`),
+`502` crt.sh / upstream down, `503` scanner busy,
 `504` scan exceeded `SCAN_TIMEOUT_SECONDS`, `500` generic (details only in the log).
 CORS allows `CORS_ORIGINS` (default `http://localhost:3000`).
 
 Everything in the request path is `async`. Blocking work runs off the event loop:
 SQLite through `VulnDB.aget_many` and model inference through `asyncio.to_thread`.
 At most `MAX_CONCURRENT_SCANS` scans run at once to stay inside the free crt.sh and
-InternetDB limits.
+InternetDB limits, and at most `MAX_SUBDOMAINS` (default and maximum 500, the proposal's
+configurable cap) subdomains are resolved per target.
+
+Authorised targets (proposal, section 3): with `SCAN_ALLOWLIST_FILE` set, `/api/scan` and
+`/api/ingest` only accept domains listed in that file and their subdomains. A configured
+but missing file allows nothing (fails closed). `/health` shows the list in use.
 
 ### `POST /api/scan` response
 
@@ -77,15 +84,18 @@ InternetDB limits.
   "subdomains": [ { "name": "issues.nmap.org", "ips": ["50.116.1.184"] } ],
   "hosts": [ { "ip": "50.116.1.184", "subdomains": [...], "origin_hidden": false, "cdn": null,
                "internetdb": true, "ports": [22, 25, 80, 443], "cpes": [...], "hostnames": [...],
+               "cdn_detection": null | "ip-range" | "internetdb",
                "tags": [...], "cves": [...], "max_risk": 98.7 } ],
   "vulnerabilities": [ { "cve_id": "CVE-2021-44790", "cvss_score": 9.8, "epss_score": 0.968,
-                         "severity": "CRITICAL", "kev_probability": 0.59, "risk_score": 98.7,
+                         "severity": "CRITICAL", "kev_probability": 0.59, "weighted_score": 97.4,
+                         "combined_score": 98.7, "risk_score": 97.4, "risk_mode": "weighted",
                          "hosts": ["50.116.1.184"], "confidence": "potential",
                          "backport_suspect": true, "description": "...", ... } ],
   "summary": { "generator": "llm" | "template", "headline": "...", "overall_risk": "critical",
                "executive_summary": "...", "key_findings": [...], "recommendations": [...],
                "limitations": [...], "validation": { "status": "accepted" | "sanitized",
                "entities_checked": 45, "unknown_entities": [], "hallucination_rate": 0.0 } },
+  "ranking": { "mode": "weighted", "description": "risk_score = weighted score: ..." },
   "pipeline": { "cdn_filter": "pipeline.cdn_filter", "internetdb": "pipeline.shodan_internetdb", ... },
   "timings": { "ingestion": 29.6, "internetdb": 0.19, "risk_scoring": 1.2, "total": 31.0 },
   "warnings": []
@@ -117,6 +127,14 @@ before the final evaluation:
 python -m pipeline.cdn_filter --refresh            # also: python -m pipeline.cdn_filter 104.16.1.1 8.8.8.8
 ```
 
+Second pass, `cdn_from_internetdb(record)`: many CDNs (Akamai, Azure Front Door, Imperva,
+Sucuri, ...) publish no usable IP list, so the range filter cannot see them. After the
+InternetDB lookup, a host whose record carries Shodan's `cdn` tag or a CDN reverse-DNS name
+(e.g. `*.akamaitechnologies.com`, `*.azurefd.net`) is also marked origin hidden
+(`cdn_detection: "internetdb"`) and its ports and CVEs are dropped, because they describe
+the CDN and would otherwise be blamed on the organisation. The scan's `warnings` say how
+many hosts this affected. A host Shodan tags `honeypot` gets a warning too.
+
 ### Shodan InternetDB: `pipeline/shodan_internetdb.py`
 
 `async lookup_ips(ips, session=None, stats=None) -> {ip: {"ports", "hostnames", "cpes", "vulns", "tags"}}`.
@@ -128,17 +146,25 @@ retried with exponential backoff, up to 4 attempts. IPs that still fail are coun
 
 ### Risk scoring: `pipeline/risk_scoring.py`
 
-`score_vulnerabilities(vulns, hosts)` loads `ml/artifacts/kev_classifier.pkl` once and adds
-to every CVE: `kev_probability`, `weighted_score`, `risk_score` (the 0-100 Risk Priority
-Score used for ranking) and `risk_factors` (the parts that add up to it, shown in the
-dashboard).
+`score_vulnerabilities(vulns, hosts, mode=None)` loads `ml/artifacts/kev_classifier.pkl` once
+and adds to every CVE: `kev_probability`, `weighted_score`, `combined_score`, `risk_score`
+(the 0-100 Risk Priority Score used for ranking), `risk_mode` and `risk_factors` (the parts
+that add up to `risk_score`, shown in the dashboard).
+
+The proposal makes the transparent weighted score the **main** ranking method and the
+classifier an experiment tested against it (objective 3). So by default
+(`RISK_MODE=weighted`) `risk_score = weighted_score`; p(KEV) and the combined score are
+still computed and shown, but do not change the order. `RISK_MODE=combined` ranks by the
+50/50 blend instead; switch only if `python -m eval.ranking_quality` shows that the
+classifier improves on the weighted score on your evaluation data.
 
 | Term | Definition |
 |---|---|
 | exposure | 1.0 if the host exposes remote-admin, database, file-sharing or cleartext ports (SSH, RDP, SMB, MySQL, Redis, ...); 0.7 web ports only; 0.5 otherwise; +0.1 (max 1.0) if InternetDB tags the product end-of-life |
 | weighted_score | 100 × (0.32 × CVSS/10 + 0.48 × EPSS + 0.20 × exposure), the proposal's transparent score |
 | model_score | 100 × min(1, p_KEV / 0.5) |
-| risk_score | 0.5 × weighted_score + 0.5 × model_score (= weighted_score if the model file is missing) |
+| combined_score | 0.5 × weighted_score + 0.5 × model_score (None if the model file is missing) |
+| risk_score | weighted_score (`RISK_MODE=weighted`, default) or combined_score (`RISK_MODE=combined`) |
 
 KEV membership is never an input. Using the model directly:
 
@@ -224,7 +250,7 @@ Retrain after rebuilding the database to pick up new KEV entries.
 ## Tests
 
 ```bash
-cd backend && pytest        # 101 tests, all offline
+cd backend && pytest        # 135 tests, all offline
 ```
 
 `test_pipeline.py` covers the CDN range index (boundaries, merging, junk input), the
@@ -232,6 +258,7 @@ InternetDB client against a fake server (404, 429, 5xx, bad JSON, de-duplication
 risk scoring maths.
 
 `test_scan_api.py` runs `POST /api/scan` with every network stage faked (CDN tagging,
-InternetDB hand-off, scoring, caching, 422/502/504 mapping, CORS, LLM sanitising and
-fallback). `test_llm_validator.py` covers the hallucination rules. `test_ml_training.py`
+InternetDB hand-off, scoring, caching, 403/422/502/504 mapping, CORS, LLM sanitising and
+fallback). `test_scan_orchestrator.py` drives `run_scan` directly: the second CDN pass,
+the configurable cap, the ranking mode and the authorised-target list. `test_llm_validator.py` covers the hallucination rules. `test_ml_training.py`
 trains on a synthetic database and reloads the exported model.

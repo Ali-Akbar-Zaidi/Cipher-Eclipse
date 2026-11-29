@@ -10,6 +10,7 @@ backend/data/
 *.db-*
 *.db.tmp
 backend/eval/results/
+backend/eval/scans/
 backend/eval/labels.csv
 baselines/
 ours/

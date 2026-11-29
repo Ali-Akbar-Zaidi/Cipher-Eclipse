@@ -18,6 +18,9 @@ those endpoints being up. Refresh it with:
 
 Lookups use a sorted array of merged integer ranges and binary search, so
 filtering 500 IPs against ~250 ranges costs microseconds.
+
+CDNs without a published list (Akamai, Azure, Imperva, ...) are caught by a
+second pass on the InternetDB data: `cdn_from_internetdb()`.
 """
 
 from __future__ import annotations
@@ -147,6 +150,43 @@ def filter_cdn_ips(ips: Iterable[str], index: CdnIndex | None = None) -> tuple[l
         else:
             scannable.append(ip)
     return scannable, hidden
+
+
+# --------------------------------------------------------------------------- second pass
+# Many CDNs (Akamai, Azure Front Door, Imperva, ...) publish no usable IP list,
+# so the range filter above cannot catch them. Shodan's own data can: it tags
+# CDN edge addresses with "cdn", and their reverse-DNS names give the provider
+# away. Hosts caught here have already been looked up in InternetDB (that
+# lookup is how we learn they are CDN edges), but their ports and CVEs describe
+# the CDN, not the organisation, so the scan drops them and shows the host as
+# "origin hidden", exactly like a range match.
+CDN_HOSTNAME_SUFFIXES: tuple[tuple[str, str], ...] = (
+    ("akamaitechnologies.com", "akamai"), ("akamaiedge.net", "akamai"), ("akamai.net", "akamai"),
+    ("edgekey.net", "akamai"), ("edgesuite.net", "akamai"), ("akamaized.net", "akamai"),
+    ("cloudfront.net", "cloudfront"), ("fastly.net", "fastly"), ("fastlylb.net", "fastly"),
+    ("cloudflare.com", "cloudflare"), ("cloudflare.net", "cloudflare"),
+    ("azureedge.net", "azure-cdn"), ("azurefd.net", "azure-front-door"), ("msedge.net", "azure-front-door"),
+    ("incapdns.net", "imperva"), ("impervadns.net", "imperva"), ("sucuri.net", "sucuri"),
+    ("stackpathdns.com", "stackpath"), ("cdn77.org", "cdn77"), ("edgecastcdn.net", "edgecast"),
+    ("llnwd.net", "edgio"), ("b-cdn.net", "bunnycdn"), ("1e100.net", "google-front-end"),
+)
+
+
+def cdn_from_internetdb(record: dict | None) -> str | None:
+    """
+    Provider name if an InternetDB record describes a CDN edge, else None.
+    Hostname matches name the provider; the bare "cdn" tag gives "cdn (Shodan tag)".
+    """
+    if not record:
+        return None
+    for name in record.get("hostnames") or []:
+        n = str(name).lower().rstrip(".")
+        for suffix, provider in CDN_HOSTNAME_SUFFIXES:
+            if n == suffix or n.endswith("." + suffix):
+                return provider
+    if "cdn" in {str(t).lower() for t in record.get("tags") or []}:
+        return "cdn (Shodan tag)"
+    return None
 
 
 # --------------------------------------------------------------------------- refresh

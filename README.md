@@ -9,9 +9,9 @@ Cipher Eclipse is a defensive Open Source Intelligence (OSINT) tool designed to 
 ## 🚀 Features
 
 - **Passive Subdomain Discovery:** Aggregates subdomains from public Certificate Transparency logs via `crt.sh`.
-- **CDN & WAF Filtering:** Automatically filters out "origin hidden" hosts (e.g., Cloudflare, Fastly) to prevent polluting the attack graph with CDN edge server data.
+- **CDN & WAF Filtering:** Automatically filters out "origin hidden" hosts (Cloudflare, Fastly and CloudFront by published IP ranges; Akamai, Azure, Imperva and other CDNs from Shodan's own tags and reverse-DNS names) to prevent polluting the attack graph with CDN edge server data.
 - **Vulnerability Mapping:** Queries Shodan InternetDB (free API) for exposed ports, CPEs, and CVEs without sending active probes or banner-grabbing payloads.
-- **Risk Prioritization Engine:** Enriches CVEs with local NVD severity data and FIRST EPSS (Exploit Prediction Scoring System) scores, supplemented by an experimental ML classifier trained on CISA KEV data.
+- **Risk Prioritization Engine:** Enriches CVEs with local NVD severity data and FIRST EPSS (Exploit Prediction Scoring System) scores and ranks them with a transparent weighted score (CVSS, EPSS, service exposure). An experimental ML classifier trained on CISA KEV data is reported alongside and evaluated against it (`RISK_MODE=combined` blends it into the ranking).
 - **Interactive Attack Graph:** Visualizes the threat landscape hierarchically (Domain → Subdomains → IP Addresses → Services → CVEs) on a web dashboard.
 - **AI-Generated Executive Summary:** Uses an LLM to generate a plain-English, prioritized risk report enforced via strict JSON parsing and hallucination checks.
 
@@ -67,6 +67,10 @@ Ingestion, vulnerability cache, Docker and evaluation details:
 API, KEV classifier, LLM summary validation and dashboard details:
 [docs/api-and-frontend.md](docs/api-and-frontend.md).
 
+Evaluation (run time, subdomain recall, CVE precision, ranking quality vs CISA KEV,
+LLM hallucination rate) and the combined accuracy / speed / limitations report:
+[backend/eval/README.md](backend/eval/README.md).
+
 ---
 
 ## ⚠️ Ethics & Scope
@@ -74,5 +78,6 @@ API, KEV classifier, LLM summary validation and dashboard details:
 **Cipher Eclipse is built strictly for passive reconnaissance and academic research.**
 - The tool performs **zero active network scanning, probing, or exploitation**.
 - Usage is restricted to domains owned by the user, public test targets (e.g., `scanme.nmap.org`), or organizations with public vulnerability disclosure programs permitting OSINT research.
+- The Docker stack enforces this: only domains listed in `backend/eval/targets.txt` (and their subdomains) can be scanned; anything else is refused with HTTP 403.
 
 *Developed for CS3002 Information Security, Fall 2026 at FAST-NUCES Lahore.*

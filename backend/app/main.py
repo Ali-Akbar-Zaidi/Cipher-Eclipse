@@ -17,6 +17,8 @@ Design
   * Upstream failures map to proper HTTP codes (422 bad domain, 502 upstream
     down, 503 busy/not ready, 504 timeout); unexpected errors return a generic
     500 without leaking internals.
+  * When SCAN_ALLOWLIST_FILE is set, only listed domains (and their
+    subdomains) can be scanned; anything else is refused with 403.
 """
 
 from __future__ import annotations
@@ -43,6 +45,8 @@ from vulndb import VulnDB, VulnDBNotReady
 from .config import settings
 from .integrations import PIPELINE_SOURCES
 from .scan import run_scan
+from .scope import NotAuthorised, check_authorised, load_allowlist
+from pipeline.risk_scoring import risk_mode
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO").upper(),
@@ -98,7 +102,18 @@ async def health() -> dict:
         "llm_configured": bool(settings.llm_api_key),
         "llm_model": settings.llm_model,
         "pipeline": PIPELINE_SOURCES,
+        "risk_mode": risk_mode(settings.risk_mode),
+        "max_subdomains": settings.max_subdomains,
+        "allowlist_enforced": settings.scan_allowlist_file != "",
+        "allowed_targets": sorted(load_allowlist(settings.scan_allowlist_file) or []),
     }
+
+
+def _authorise(domain: str) -> None:
+    try:
+        check_authorised(domain, settings.scan_allowlist_file)
+    except NotAuthorised as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @app.post("/api/scan")
@@ -107,6 +122,7 @@ async def scan(req: ScanRequest) -> dict:
         domain = normalize_domain(req.domain)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _authorise(domain)
 
     slots: asyncio.Semaphore = app.state.scan_slots
     try:
@@ -156,7 +172,12 @@ async def model_info() -> dict:
 @app.get("/api/ingest")
 async def ingest(domain: str = Query(..., min_length=3, max_length=253)) -> dict:
     try:
-        return await run_ingestion(domain, session=app.state.http)
+        domain = normalize_domain(domain)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _authorise(domain)
+    try:
+        return await run_ingestion(domain, session=app.state.http, max_resolved=settings.max_subdomains)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except CrtShError as exc:

@@ -37,6 +37,16 @@ class Settings:
     llm_model: str = field(default_factory=lambda: os.environ.get("LLM_MODEL") or "claude-opus-5-5")
     llm_effort: str = field(default_factory=lambda: os.environ.get("LLM_EFFORT", "medium"))
     llm_timeout_seconds: float = field(default_factory=lambda: _float("LLM_TIMEOUT_SECONDS", 120.0))
+    # Proposal, scope: "up to 500 subdomains per target (a configurable cap)". Values are
+    # clamped to 1..500 because 500 is what the free InternetDB tier comfortably handles.
+    max_subdomains: int = field(default_factory=lambda: max(1, min(500, _int("MAX_SUBDOMAINS", 500))))
+    # Ranking method: "weighted" (proposal's main method) or "combined" (weighted + KEV model).
+    risk_mode: str = field(default_factory=lambda: (os.environ.get("RISK_MODE") or "weighted").strip().lower())
+    # Authorised targets (proposal, section 3). Path to a file with one domain per line;
+    # a domain and all its subdomains may then be scanned, nothing else (HTTP 403).
+    # Empty = no restriction (development and tests). docker-compose points it at
+    # eval/targets.txt.
+    scan_allowlist_file: str = field(default_factory=lambda: os.environ.get("SCAN_ALLOWLIST_FILE", "").strip())
 
 
 settings = Settings()
