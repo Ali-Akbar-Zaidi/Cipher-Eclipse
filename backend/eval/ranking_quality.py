@@ -68,7 +68,7 @@ from ml.features import METRICS_PATH
 from pipeline.risk_scoring import score_vulnerabilities
 from vulndb import VulnDB
 
-from .common import (DEFAULT_RESULTS, DEFAULT_SCANS, Anonymiser, _clean_scores, average_precision, load_scans,
+from .common import (DEFAULT_RESULTS, DEFAULT_SCANS, Anonymiser, _clean_scores, average_precision, load_scans, safe_path,
                      num, ranking_metrics)
 
 logger = logging.getLogger("eval.ranking")
@@ -402,6 +402,7 @@ def render_markdown(result: dict[str, Any], anon: Anonymiser) -> str:
 
 
 def write_reports(result: dict[str, Any], out_dir: Path, anon: Anonymiser) -> None:
+    out_dir = safe_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     public = copy.deepcopy(result)
     for ps in (public.get("scans") or {}).get("per_scan", []):
@@ -447,6 +448,8 @@ def run(args: argparse.Namespace, *, label_source: Callable[[list[str]], dict[st
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .common import utf8_stdout
+    utf8_stdout()
     default_db = Path(os.environ.get("VULNDB_PATH", "data/vulnerabilities.db"))
     p = argparse.ArgumentParser(description="Ranking quality vs CISA KEV: CVSS, EPSS, weighted score, classifier.")
     p.add_argument("--scans", type=Path, nargs="*", default=None,

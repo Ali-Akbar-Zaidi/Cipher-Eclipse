@@ -442,6 +442,8 @@ async def amain(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .common import utf8_stdout
+    utf8_stdout()
     p = argparse.ArgumentParser(description="Subdomain recall of Cipher Eclipse vs subfinder + Amass.")
     p.add_argument("targets", nargs="*", help="Target domains")
     p.add_argument("--targets-file", type=Path)

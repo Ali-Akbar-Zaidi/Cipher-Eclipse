@@ -56,7 +56,7 @@ from typing import Any, Awaitable, Callable
 
 from app.llm.validator import EvidenceIndex, validate_summary
 
-from .common import DEFAULT_RESULTS, DEFAULT_SCANS, Anonymiser, load_scans, num, pct
+from .common import DEFAULT_RESULTS, DEFAULT_SCANS, Anonymiser, load_scans, log_safe, num, pct, safe_path
 
 logger = logging.getLogger("eval.llm")
 
@@ -130,6 +130,7 @@ async def rerun_scan(scan: dict[str, Any], repeats: int, *, call: LLMCall | None
     evidence = EvidenceIndex.from_scan(scan)
     context = build_context(scan)
     domain = scan.get("domain", "?")
+    log_domain = log_safe(domain)
     runs = []
     for i in range(repeats):
         t0 = time.perf_counter()
@@ -138,7 +139,7 @@ async def rerun_scan(scan: dict[str, Any], repeats: int, *, call: LLMCall | None
         except LLMUnavailable as exc:
             runs.append(_record(domain, "rerun", None, error=str(exc),
                                 latency=round(time.perf_counter() - t0, 2)))
-            logger.warning("[%s] run %d: %s", domain, i + 1, exc)
+            logger.warning("[%s] run %d: %s", log_domain, i + 1, log_safe(exc))
             if "key" in str(exc).lower():
                 break  # no point repeating without a working key
             continue
@@ -148,7 +149,7 @@ async def rerun_scan(scan: dict[str, Any], repeats: int, *, call: LLMCall | None
         runs.append(_record(domain, "rerun", res.report(), model=model,
                             generator="llm" if res.summary else "template",
                             shown_unknown=shown, latency=latency))
-        logger.info("[%s] run %d: %s, %d/%d unknown", domain, i + 1, res.status,
+        logger.info("[%s] run %d: %s, %d/%d unknown", log_domain, i + 1, res.status,
                     len(res.unknown), res.entities_checked)
         if pause and i + 1 < repeats:
             await asyncio.sleep(pause)
@@ -247,6 +248,7 @@ def render_markdown(summary: dict[str, Any], anon: Anonymiser, stamp: str) -> st
 
 
 def write_reports(runs: list[dict[str, Any]], out_dir: Path, anon: Anonymiser) -> dict[str, Any]:
+    out_dir = safe_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     anon.prime(r["domain"] for r in runs)
@@ -313,6 +315,8 @@ async def amain(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .common import utf8_stdout
+    utf8_stdout()
     p = argparse.ArgumentParser(description="Hallucination rate of the LLM executive summary.")
     sub = p.add_subparsers(dest="cmd", required=True)
     for name, help_ in (("collect", "Use the LLM runs stored in scan payloads"),

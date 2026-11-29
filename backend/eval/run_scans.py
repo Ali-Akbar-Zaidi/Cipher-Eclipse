@@ -42,7 +42,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from .common import DEFAULT_RESULTS, DEFAULT_SCANS, EVAL_DIR, Anonymiser
+from .common import DEFAULT_RESULTS, DEFAULT_SCANS, EVAL_DIR, Anonymiser, safe_path
 
 logger = logging.getLogger("eval.run_scans")
 
@@ -98,7 +98,7 @@ def make_inprocess_scanner(*, use_llm: bool, db_path: str | None) -> tuple[ScanF
 def load_targets(targets: list[str], targets_file: Path | None) -> list[str]:
     out = list(targets)
     if targets_file:
-        for line in targets_file.read_text(encoding="utf-8").splitlines():
+        for line in safe_path(targets_file).read_text(encoding="utf-8").splitlines():
             line = line.split("#", 1)[0].strip()
             if line:
                 out.append(line)
@@ -143,6 +143,7 @@ async def run_targets(targets: list[str], scan: ScanFn, *, repeats: int = 1, pau
             logger.info("[%s] attempt %d: %.1fs, %s subdomains, %s IPs, %s CVEs", domain, attempt, wall,
                         stats.get("subdomains"), stats.get("unique_ips"), stats.get("vulnerabilities"))
             if scans_dir is not None:
+                scans_dir = safe_path(scans_dir)
                 scans_dir.mkdir(parents=True, exist_ok=True)
                 (scans_dir / f"{domain}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return records
@@ -216,6 +217,7 @@ def render_markdown(summary: dict[str, Any], anon: Anonymiser, stamp: str) -> st
 
 
 def write_reports(records: list[dict[str, Any]], out_dir: Path, anon: Anonymiser) -> dict[str, Any]:
+    out_dir = safe_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     anon.prime(r["domain"] for r in records)
@@ -255,6 +257,8 @@ async def amain(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .common import utf8_stdout
+    utf8_stdout()
     p = argparse.ArgumentParser(description="Scan evaluation targets, save payloads and time each stage.")
     p.add_argument("targets", nargs="*")
     p.add_argument("--targets-file", type=Path, help=f"e.g. {EVAL_DIR / 'targets.txt'}")
